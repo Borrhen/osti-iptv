@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -352,10 +353,7 @@ fun Editorial(accountId: Long, catalog: CatalogRepository, state: BillboardState
 @Composable
 fun Projection(accountId: Long, catalog: CatalogRepository, vod: com.borealis.tv.ui.vod.VodServices, state: BillboardState, tileStyle: String = "wide", onOpen: (Card) -> Unit) {
     val t = LocalTheme.current
-    val rails = rememberRails(accountId, catalog, state) { id ->
-        val a = vod.user.account(accountId); val p = vod.password(accountId)
-        if (a == null || p == null) null else vod.client.vodMeta(a, p, id)?.genre
-    }
+    val rails = rememberRails(accountId, catalog, state)
     if (rails.isNullOrEmpty()) {
         // only the very first time: a word rather than a black screen
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { if (rails == null) BasicText("Préparation de l'accueil…", style = tvStyle(color = t.textDim, fontSize = 13.sp)) }
@@ -364,78 +362,69 @@ fun Projection(accountId: Long, catalog: CatalogRepository, vod: com.borealis.tv
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) { appear.animateTo(1f, androidx.compose.animation.core.tween(240)) }
     // the two charts, films then series: one row on screen at a time, Down and Up change it
-    val charts = remember(rails) { rails.filter { it.title == TOP_FILMS || it.title == TOP_SERIES }.ifEmpty { listOf(rails.first()) } }
+    val charts = remember(rails) { rails.filter { it.title == TOP_FILMS || it.title == TOP_SERIES } }
+    if (charts.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            BasicText("Aucun titre de cette liste ne correspond à l'accueil : français ou anglais, thriller, mystère, crime ou drame.", style = tvStyle(color = t.textDim, fontSize = 12.sp))
+        }
+        return
+    }
+    val chips = remember { listOf(FocusRequester(), FocusRequester()) } // the Films / Séries switch
     var row by remember { mutableStateOf(charts.indexOfFirst { r -> r.cards.any { state.lastKey == key(r, it) } }.coerceAtLeast(0)) }
     val shownRow = row.coerceIn(0, charts.lastIndex)
-    val kept = remember(rails) { IntArray(2) }
+    val kept = remember { IntArray(2) } // kept when fresher cards arrive: the remote stays where it was
     // each row keeps its place
     val all = remember(charts, shownRow) { charts[shownRow].let { r -> r.cards.distinctBy { it.series to it.id }.map { r to it } } }
-    var idx by remember(all) { mutableStateOf(all.indexOfFirst { state.lastKey == key(it.first, it.second) }.takeIf { it >= 0 } ?: kept[shownRow.coerceAtMost(1)].coerceIn(0, all.lastIndex)) }
+    var idx by remember(shownRow, all.size) { mutableStateOf(all.indexOfFirst { state.lastKey == key(it.first, it.second) }.takeIf { it >= 0 } ?: kept[shownRow.coerceAtMost(1)].coerceIn(0, all.lastIndex)) }
     val (rail, card) = all[idx.coerceIn(0, all.lastIndex)]
     val list = rememberLazyListState()
     val back = remember { FocusRequester() }   // where the focus lands: the poster just left, or the first one
-    val play = remember { FocusRequester() }   // Up from the row
+    var onRow by remember { mutableStateOf(false) } // the remote is on the posters
     val ambient = com.borealis.tv.ui.theme.LocalAmbient.current
     val context = LocalContext.current
-    val favs = com.borealis.tv.ui.common.LocalFavs.current
     RestoreFocus(state, back) { val i = all.indexOfFirst { state.lastKey == key(it.first, it.second) }; if (i >= 0) { list.scrollToItem(i); idx = i } }
-    LaunchedEffect(card.series, card.id) { if (tileStyle == "wide") ambient.image = card.image; ambient.tint = com.borealis.tv.ui.theme.dominantColor(context, card.image, card.id) }
+    LaunchedEffect(card.series, card.id) {
+        delay(350) // nothing is redrawn behind while the remote is running along the row
+        if (tileStyle in CAROUSEL_STYLES) ambient.image = card.image
+        ambient.tint = com.borealis.tv.ui.theme.dominantColor(context, card.image, card.id)
+    }
 
-    // Year and genre: the local catalogue at once, the provider's sheet once the viewer has rested on the title
-    val localGenre by produceState<String?>(null, card.id, card.series) {
-        value = null
-        if (card.series) value = withContext(Dispatchers.IO) { catalog.seriesById(accountId, card.id)?.genre }
-    }
-    val meta by produceState<com.borealis.tv.xtream.VodMeta?>(null, card.id, card.series) {
-        value = null
-        val sheet = if (card.series) -card.id else card.id
-        state.meta[sheet]?.let { value = it; return@produceState }
-        delay(700)
-        value = withContext(Dispatchers.IO) {
-            val a = vod.user.account(accountId); val p = vod.password(accountId)
-            if (a == null || p == null) null else if (card.series) vod.client.seriesMeta(a, p, card.id) else vod.client.vodMeta(a, p, card.id)
-        }?.also { state.meta[sheet] = it }
-    }
-    val detail = listOfNotNull(meta?.year, genreOf(meta?.genre, localGenre)).joinToString("  ")
-    val isFav = favs?.has(if (card.series) com.borealis.tv.model.Kind.SERIES else com.borealis.tv.model.Kind.MOVIE, card.id) == true
+    // Year, kind and genre come with the card: written the instant the remote moves, never loaded after
+    val detail = listOfNotNull(card.year.takeIf { it > 0 }?.toString(), card.genre).joinToString("  ")
 
     // From the menu the remote goes to the row of posters, not to the buttons
     val entry = com.borealis.tv.ui.shell.LocalContentEntry.current
     androidx.compose.runtime.DisposableEffect(back) { entry.focus = back; onDispose { if (entry.focus === back) entry.focus = null } }
     Column(Modifier.fillMaxSize().graphicsLayer { alpha = appear.value }.testTag("projection")) {
         // the zone above the row: its own height, so a long title can never push the buttons under the tiles
-        Column(Modifier.weight(1f).padding(start = 28.dp, top = 22.dp, bottom = 14.dp).width(560.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            val name = displayTitle(card.title)
+        Column(Modifier.weight(1f).padding(start = 28.dp, top = 12.dp).width(560.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // one size, one line, in a box of fixed height: whatever the title (or its alphabet), nothing below ever moves
+            Box(Modifier.height(44.dp), contentAlignment = Alignment.CenterStart) {
+                BasicText(
+                    displayTitle(card.title), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = tvStyle(color = t.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        .copy(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.65f), androidx.compose.ui.geometry.Offset(0f, 2f), 12f)),
+                )
+            }
+            // one line says what the title is, the same for every tile style
             BasicText(
-                name, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                style = tvStyle(color = t.text, fontSize = if (name.length > 40) 22.sp else if (name.length > 22) 27.sp else 36.sp, fontWeight = FontWeight.Bold)
-                    .copy(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.65f), androidx.compose.ui.geometry.Offset(0f, 2f), 12f)),
+                listOfNotNull(card.year.takeIf { it > 0 }?.toString(), card.genre).joinToString("   "),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, style = tvStyle(color = t.textDim, fontSize = 12.sp),
             )
-            // halfway between the name and the buttons
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                androidx.compose.animation.AnimatedContent(rail.title, transitionSpec = { rowChange(if (targetState == TOP_SERIES) 1 else -1) }, label = "chartLine") { title ->
-                    when (title) {
-                        TOP_FILMS -> TopLine("Films en ${MONTH.lowercase()}")
-                        TOP_SERIES -> TopLine("Séries en ${MONTH.lowercase()}")
-                        else -> BasicText(title, maxLines = 1, style = tvStyle(color = t.textDim, fontSize = 15.sp))
-                    }
-                }
-                if (tileStyle != "wide" && detail.isNotBlank()) BasicText(detail, maxLines = 1, style = tvStyle(color = t.text, fontSize = 15.sp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                com.borealis.tv.ui.common.MediaAction("Lecture", com.borealis.tv.ui.common.ActionIcon.Play, primary = true, modifier = Modifier.focusRequester(play)) { state.lastKey = key(rail, card); onOpen(card) }
-                com.borealis.tv.ui.common.MediaAction(if (isFav) "Dans ma liste" else "Ma liste", if (isFav) com.borealis.tv.ui.common.ActionIcon.HeartFilled else com.borealis.tv.ui.common.ActionIcon.Heart, primary = false, stacked = false) { favs?.toggle(if (card.series) com.borealis.tv.model.Kind.SERIES else com.borealis.tv.model.Kind.MOVIE, card.id) }
-                com.borealis.tv.ui.common.MediaAction("Surprends-moi", com.borealis.tv.ui.common.ActionIcon.Dice, primary = false) { state.lastKey = null; state.round++ }
-            }
         }
-        if (tileStyle == "wide") BigCarousel(
+        // the switch sits on the row it commands: Up and Down move one level, Left and Right choose the chart
+        Box(Modifier.padding(start = 28.dp, bottom = 2.dp)) {
+            if (charts.size > 1) ChartSwitch(charts.map { if (it.title == TOP_SERIES) "Séries" else "Films" }, shownRow, chips, down = back, onRow = { onRow }) { row = it }
+            else TopLine(if (rail.title == TOP_SERIES) "Séries en ${MONTH.lowercase()}" else "Films en ${MONTH.lowercase()}")
+        }
+        Box(Modifier.onFocusChanged { onRow = it.hasFocus }) {
+        if (tileStyle in CAROUSEL_STYLES) BigCarousel(
+            style = tileStyle,
             rows = remember(charts) { charts.map { r -> r.cards.distinctBy { it.series to it.id } } },
             names = remember(charts) { charts.map { r -> when (r.title) { TOP_FILMS -> "Films en ${MONTH.lowercase()}"; TOP_SERIES -> "Séries en ${MONTH.lowercase()}"; else -> r.title } } },
-            row = shownRow, indexOf = { r -> if (r == shownRow) idx else kept[r.coerceAtMost(1)] }, back = back, up = play,
+            row = shownRow, indexOf = { r -> if (r == shownRow) idx else kept[r.coerceAtMost(1)] }, back = back, up = if (charts.size > 1) chips[shownRow] else FocusRequester.Default,
             detail = detail,
             onIndex = { i -> idx = i; kept[shownRow.coerceAtMost(1)] = i },
-            onUp = if (shownRow > 0) ({ row = shownRow - 1 }) else null,
-            onDown = if (shownRow < charts.lastIndex) ({ row = shownRow + 1 }) else null,
             onOpen = { i -> state.lastKey = key(all[i].first, all[i].second); onOpen(all[i].second) },
         ) else
         Column(Modifier.fillMaxWidth()) {
@@ -468,6 +457,50 @@ fun Projection(accountId: Long, catalog: CatalogRepository, vod: com.borealis.tv
                 }
             }
         }
+        }
+    }
+}
+
+/**
+ * "Top 20": the two charts side by side, just above their row. Left / Right change chart at once, OK too; Down goes
+ * into the row, Up to the menu. The open one carries the gold badge.
+ */
+@Composable
+private fun ChartSwitch(names: List<String>, open: Int, chips: List<FocusRequester>, down: FocusRequester, onRow: () -> Boolean, onPick: (Int) -> Unit) {
+    val t = LocalTheme.current
+    // the switch is reached from the posters only: coming down from the menu goes straight to them
+    var here by remember { mutableStateOf(false) }
+    Row(Modifier.onFocusChanged { here = it.hasFocus }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        names.forEachIndexed { i, name -> androidx.compose.runtime.key(i) { // its own identity, so coming back lands on the same chip
+            var focused by remember { mutableStateOf(false) }
+            val on = i == open
+            val shape = RoundedCornerShape(10.dp)
+            Row(
+                Modifier.focusRequester(chips[i]).focusProperties { canFocus = onRow() || here }.onFocusChanged { focused = it.isFocused }.testTag("chart_$i")
+                    .onPreviewKeyEvent { e ->
+                        val press = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown
+                        val to = when (e.key) {
+                            androidx.compose.ui.input.key.Key.DirectionLeft -> i - 1
+                            androidx.compose.ui.input.key.Key.DirectionRight -> i + 1
+                            androidx.compose.ui.input.key.Key.DirectionDown -> { if (press) runCatching { down.requestFocus() }; return@onPreviewKeyEvent true }
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        // choosing a chart puts the remote straight on its posters: no extra step down
+                        if (press && to in names.indices) { onPick(to); runCatching { down.requestFocus() } }
+                        true
+                    }
+                    .clip(shape).background(if (focused) Color.White.copy(alpha = 0.16f) else if (on) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+                    .border(if (focused) 2.dp else 1.dp, if (focused) t.accent else if (on) Color.White.copy(alpha = 0.18f) else Color.Transparent, shape)
+                    .clickable { onPick(i); runCatching { down.requestFocus() } }.padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BasicText(
+                    "TOP 20", maxLines = 1, style = tvStyle(color = if (on) Color(0xFF1B1308) else t.textDim, fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                    modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(if (on) Color(0xFFDDB86A) else Color.White.copy(alpha = 0.10f)).padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+                BasicText(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).let { y -> if (name == "Séries") "$name 2023-$y" else "$name $y" }, maxLines = 1, style = tvStyle(color = if (on || focused) t.text else t.textDim, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal))
+            }
+        } }
     }
 }
 
@@ -488,12 +521,6 @@ private fun TopLine(label: String) {
     }
 }
 
-/** The first genre the provider gives, and only a real one (never a category name). */
-private fun genreOf(sheetGenre: String?, localGenre: String?): String? =
-    (sheetGenre ?: localGenre)?.split(',', '/')?.map { it.trim() }?.filter { it.isNotBlank() }
-        // the kind that brought the title here, when the provider names several
-        ?.let { all -> all.firstOrNull { g -> TRENDY_GENRES.any { g.contains(it, ignoreCase = true) } } ?: all.firstOrNull() }
-
 /** The vertical move between two charts: the new one rises (or drops) into place while the old one steps back and fades. */
 private fun <S> androidx.compose.animation.AnimatedContentTransitionScope<S>.rowChange(direction: Int): androidx.compose.animation.ContentTransform {
     val ease = androidx.compose.animation.core.FastOutSlowInEasing
@@ -511,8 +538,8 @@ private fun <S> androidx.compose.animation.AnimatedContentTransitionScope<S>.row
  */
 @Composable
 private fun BigCarousel(
-    rows: List<List<Card>>, names: List<String>, row: Int, indexOf: (Int) -> Int, back: FocusRequester, up: FocusRequester, detail: String,
-    onIndex: (Int) -> Unit, onOpen: (Int) -> Unit, onUp: (() -> Unit)? = null, onDown: (() -> Unit)? = null,
+    style: String, rows: List<List<Card>>, names: List<String>, row: Int, indexOf: (Int) -> Int, back: FocusRequester, up: FocusRequester, detail: String,
+    onIndex: (Int) -> Unit, onOpen: (Int) -> Unit,
 ) {
     val t = LocalTheme.current
     var hasFocus by remember { mutableStateOf(false) }
@@ -521,12 +548,8 @@ private fun BigCarousel(
     val index = indexOf(row).coerceIn(0, last)
     val context = LocalContext.current
     LaunchedEffect(index, cards) { listOf(index + 1, index - 1, index + 2).forEach { i -> cards.getOrNull(i)?.let { com.borealis.tv.ui.vod.prepareSmartPoster(context, it.image) } } }
-    val small = 112.dp; val bigH = 200.dp
-    val label = tvStyle(color = t.textDim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    val small = 112.dp; val bigH = when (style) { "hand" -> 344.dp; "netflix" -> 310.dp; else -> 200.dp }
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.padding(start = 34.dp).height(24.dp)) {
-            if (row > 0) BasicText("▴  ${names[row - 1]}", maxLines = 1, style = label)
-        }
         Box(
             Modifier.fillMaxWidth().height(bigH).testTag("carousel")
                 .focusRequester(back).onFocusChanged { hasFocus = it.hasFocus }.focusProperties { this.up = up }.focusable()
@@ -535,9 +558,7 @@ private fun BigCarousel(
                     when (e.key) {
                         androidx.compose.ui.input.key.Key.DirectionRight -> { if (down && index < last) onIndex(index + 1); true }
                         androidx.compose.ui.input.key.Key.DirectionLeft -> { if (down && index > 0) onIndex(index - 1); true }
-                        androidx.compose.ui.input.key.Key.DirectionDown -> { if (down && e.nativeKeyEvent.repeatCount == 0) onDown?.invoke(); true }
-                        // from the second chart Up goes to the first; from the first, to the buttons
-                        androidx.compose.ui.input.key.Key.DirectionUp -> if (onUp != null) { if (down && e.nativeKeyEvent.repeatCount == 0) onUp(); true } else false
+                        androidx.compose.ui.input.key.Key.DirectionDown -> true // the bottom of the screen
                         androidx.compose.ui.input.key.Key.DirectionCenter, androidx.compose.ui.input.key.Key.Enter, androidx.compose.ui.input.key.Key.NumPadEnter -> {
                             if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) onOpen(index); true
                         }
@@ -545,29 +566,20 @@ private fun BigCarousel(
                     }
                 },
         ) {
-            androidx.compose.animation.AnimatedContent(row, Modifier.fillMaxSize(), transitionSpec = { rowChange(if (targetState > initialState) 1 else -1) }, label = "charts") { r ->
+            androidx.compose.animation.AnimatedContent(row, Modifier.fillMaxSize(), transitionSpec = { rowChange(1) }, label = "charts") { r ->
                 val list = rows.getOrNull(r) ?: return@AnimatedContent
-                Reel(list, indexOf(r).coerceIn(0, list.lastIndex), hasFocus, if (r == row) detail else "")
-            }
-        }
-        // what comes below: its name and the tops of its posters, fading into the floor
-        Column(Modifier.fillMaxWidth().padding(start = 34.dp, top = 6.dp).height(44.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val below = rows.getOrNull(row + 1)
-            if (below != null) {
-                BasicText("▾  ${names[row + 1]}", maxLines = 1, style = label)
-                Row(Modifier.fillMaxWidth().clipToBounds(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    below.take(7).forEach { c ->
-                        Box(Modifier.width(small).height(24.dp).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context).data(c.image).size(112, 168).build(), contentDescription = null,
-                                contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.55f },
-                            )
-                            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, t.bgDark))))
-                        }
-                    }
+                val at = indexOf(r).coerceIn(0, list.lastIndex)
+                val words = if (r == row) detail else ""
+                when (style) {
+                    "expand" -> ExpandReel(list, at, hasFocus, words)
+                    "elastic" -> ElasticReel(list, at, hasFocus, words)
+                    "hand" -> HandReel(list, at, hasFocus, words)
+                    "netflix" -> RankReel(list, at, hasFocus)
+                    else -> Reel(list, at, hasFocus, words)
                 }
             }
         }
+        Box(Modifier.height(if (style == "hand" || style == "netflix") 6.dp else 22.dp))
     }
 }
 

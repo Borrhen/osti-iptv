@@ -24,7 +24,7 @@ class BorealisApp : Application(), ImageLoaderFactory {
 
     /** Posters and logos are the heaviest thing on screen: bounded memory cache, no fade animation. */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.10).build() }
+        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
         .allowRgb565(true) // posters and logos at 16 bits per pixel: half the RAM, no visible difference at TV distance
         .crossfade(false)
         .respectCacheHeaders(false)

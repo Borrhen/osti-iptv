@@ -208,6 +208,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
     // Live (round 14): open straight with the control bar showing channel and show instead of the short info box
     var controls by remember { mutableStateOf(true) }
     var focusSeek by remember { mutableStateOf(false) }
+    var swallowOkUp by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf(Panel.NONE) }
     // Technical info and subtitle search (OpenSubtitles)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -1072,7 +1073,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
     LaunchedEffect(controls, panel, showChannels, showGuide, playing) {
         if (controls && panel == Panel.NONE && !showChannels && !showGuide && (playing || cur.live)) {
             snapshotFlow { interact }.collectLatest {
-                delay(if (cur.live) 4_000L else AppSettings.hideSec * 1000L) // 4 s by default for films and series
+                delay(if (cur.live) 3_000L else AppSettings.hideSec * 1000L) // 3 s for live; 4 s by default for films and series
                 controls = false
             }
         }
@@ -1148,6 +1149,8 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
             .focusRequester(rootFocus)
             .onPreviewKeyEvent { e ->
                 interact = System.currentTimeMillis()
+                // the release of the OK that opened the player must not press the button that just took the focus
+                if (swallowOkUp && (e.key == Key.DirectionCenter || e.key == Key.Enter) && e.type == KeyEventType.KeyUp) { swallowOkUp = false; return@onPreviewKeyEvent true }
                 // Handle back ourselves: otherwise Compose first only removes the focus and the menu stays open
                 if (e.key == Key.Back) {
                     if (e.type == KeyEventType.KeyUp) handleBack()
@@ -1214,7 +1217,6 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                             val seg = activeSeg
                             if (showNextCard) { playEpisode(epList[epIdx + 1]); true }
                             else if (seg != null && segVisible) { skipSeg(seg); true }
-                            else if (cur.live) { controls = true; true }
                             // Like YouTube, Netflix & co.: during/shortly after seeking, OK confirms the target position and keeps playing
                             // instead of pausing (that happened because one wants to "confirm" the seek).
                             else if (scrubTarget >= 0) {
@@ -1224,17 +1226,8 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                                 player.play()
                                 true
                             }
-                            else if (System.currentTimeMillis() - lastStepT < 1500L) {
-                                if (!player.isPlaying) player.play()
-                                true
-                            }
-                            else {
-                                val was = player.isPlaying
-                                togglePlay()
-                                flash = Flash(if (was) PIcon.Pause else PIcon.Play, null)
-                                if (was) { focusSeek = false; controls = true }
-                                true
-                            }
+                            // Nothing on screen: the first OK only shows the player, on its Pause button; the next one pauses
+                            else { swallowOkUp = true; focusSeek = false; controls = true; true }
                         }
                         Key.DirectionUp -> { if (cur.live) zap(LiveKeyLogic.zapStep(up = true, upIsNext = LiveSettings.upIsNext)) else { focusSeek = true; controls = true }; true }
                         Key.DirectionDown -> { if (cur.live) zap(LiveKeyLogic.zapStep(up = false, upIsNext = LiveSettings.upIsNext)) else { focusSeek = false; controls = true }; true }
@@ -1395,7 +1388,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
 
         // Mini timeline while seeking (when the control bar is not visible)
         if (!controls && !cur.live) {
-            MiniSeekDock({ (miniBar || scrubTarget >= 0) && dur > 0 }, posNow, durNow, bufNow, segsNow)
+            MiniSeekDock({ !controls && (miniBar || scrubTarget >= 0) && dur > 0 }, posNow, durNow, bufNow, segsNow)
         }
 
         notice?.takeIf { !Boomer.enabled }?.let { n ->
@@ -1464,7 +1457,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
             visible = controls && !showGuide,
             modifier = Modifier.fillMaxSize(),
             enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(420))
+            exit = fadeOut(tween(if (miniBar || scrubTarget >= 0) 40 else 420))
         ) {
             Box(Modifier.fillMaxSize()) {
                 // Dimming at the top and bottom
@@ -1476,31 +1469,6 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                     Modifier.fillMaxWidth().height(320.dp).align(Alignment.BottomCenter)
                         .background(Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color(0x85000000), 1f to PT.ScrimBottom))
                 )
-
-                // Title (top left) – for live the info block at the bottom takes over
-                if (!cur.live) {
-                    val baseTitle = if (cur.season > 0 && cur.episode > 0) cur.title.substringBeforeLast(" S" + cur.season + "E" + cur.episode) else cur.title
-                    Column(
-                        Modifier.align(Alignment.TopStart).padding(start = PT.MarginX, top = PT.MarginY, end = 360.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(baseTitle, color = Color.White, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, raw = cur.archive != null)
-                        cur.archive?.let { a ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                PChip("Archiv", icon = AIcon.Catchup)
-                                PChip(a.chTitle, raw = true)
-                                PChip(dayLabel(a.prog.start) + "  " + hhmm(a.prog.start) + "–" + hhmm(a.prog.end), raw = true)
-                            }
-                        }
-                        if (cur.season > 0 && cur.episode > 0) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                PChip("Staffel " + cur.season)
-                                PChip("Folge " + cur.episode)
-                            }
-                            epName?.let { Text(it, color = Color(0xD9FFFFFF), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, raw = true) }
-                        }
-                    }
-                }
 
                 // Badges top right
                 Row(
@@ -1547,8 +1515,11 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                                 }
                             }
                             // The first button of the row takes the focus when the controls open
-                            val firstBtn = if (seekBtn) "seekback" else shownIds.firstOrNull() ?: "menu"
+                            val firstBtn = "play" // OK pauses, OK again resumes
                             fun firstMod(id: String): Modifier = if (id == firstBtn) Modifier.focusRequester(liveFirst) else Modifier
+                            PRoundButton(firstMod("play"), label = if (playing) "Pause" else "Abspielen", onLabel = setLabel, onClick = { togglePlay() }) {
+                                PlayerIcon(if (playing) PIcon.Pause else PIcon.Play, it)
+                            }
                             if (seekBtn) {
                                 PRoundButton(firstMod("seekback"), label = "$liveStepS Sekunden zurück", onLabel = setLabel, onClick = {
                                     if (canBuf) { LiveTimeshift.seekBy(player, -step); flash = Flash(PIcon.Replay, "−$liveStepS s") } else rewindLive()
@@ -1656,12 +1627,41 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                         }
                     } else {
                         val stepS = (step / 1000).toString()
+                // The name, over the timeline
+                if (!cur.live) {
+                    val baseTitle = if (cur.season > 0 && cur.episode > 0) cur.title.substringBeforeLast(" S" + cur.season + "E" + cur.episode) else cur.title
+                    Column(
+                        Modifier.padding(end = 300.dp, bottom = 38.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(baseTitle, color = Color.White, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis, raw = cur.archive != null)
+                        cur.archive?.let { a ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PChip("Archiv", icon = AIcon.Catchup)
+                                PChip(a.chTitle, raw = true)
+                                PChip(dayLabel(a.prog.start) + "  " + hhmm(a.prog.start) + "–" + hhmm(a.prog.end), raw = true)
+                            }
+                        }
+                        if (cur.season > 0 && cur.episode > 0) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                PChip("Staffel " + cur.season)
+                                PChip("Folge " + cur.episode)
+                            }
+                            epName?.let { Text(it, color = Color(0xD9FFFFFF), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, raw = true) }
+                        }
+                    }
+                }
+
                         PSeekBar(
                             Modifier.fillMaxWidth().focusRequester(seekFocus),
                             pos = posNow, dur = durNow, buffered = bufNow, segs = segsNow,
                             scrubbing = { scrubTarget >= 0 },
-                            onFocus = { if (it) ctrlLabel = "Zeitleiste  ·  Links/Rechts = $stepS s springen  ·  Halten = weiter springen" },
+                            onFocus = { if (it) ctrlLabel = "Barre de lecture : gauche et droite avancent de $stepS s, maintiens pour aller plus vite" },
                             onDown = { runCatching { firstFocus.requestFocus() } },
+                            onOk = {
+                                val t = scrubTarget
+                                if (t >= 0) { player.seekTo(t); pos = t; scrubTarget = -1L; turbo = 0; player.play() } else togglePlay()
+                            },
                             onSeekKey = { stepSeek(it) },
                             onRepeat = { repeatSeek(it) },
                             onTouchSeek = { x, w ->
@@ -1683,11 +1683,9 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                                 else false
                             }
                         ) {
-                            Row(
-                                Modifier.fillMaxWidth().height(PT.BtnPrimary),
-                                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(PT.BtnGap), verticalAlignment = Alignment.CenterVertically) {
+                            // the transport in the middle of the screen, the choices at the right end
+                            Box(Modifier.fillMaxWidth().height(PT.BtnPrimary)) {
+                                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(PT.BtnGap), verticalAlignment = Alignment.CenterVertically) {
                                     PRoundButton(enabled = if (arch) archPrev != null else hasPrev, label = prevLabel, onLabel = setLabel, onClick = {
                                         val ch = curItem
                                         val pv = archPrev
@@ -1721,7 +1719,7 @@ fun PlayerScreen(req: PlayReq, zapList: List<Item>, liveAll: List<Item>, seriesI
                                         PlayerIcon(PIcon.NextEp, it)
                                     }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(PT.BtnGap), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (arch) {
                                         PRoundButton(label = "Zurück zu Live", onLabel = setLabel, onClick = { backToLive() }) {
                                             AppIcon(AIcon.Live, it, size = 26.dp)

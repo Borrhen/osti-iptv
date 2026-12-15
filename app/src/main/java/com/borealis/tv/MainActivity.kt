@@ -124,10 +124,12 @@ private fun AppRoot(c: AppContainer, accountId: Long) {
     val billboard = remember(accountId) { com.borealis.tv.ui.home.BillboardState() }
     val homeStyle by c.settings.homeStyle.collectAsState()
     val tileStyle by c.settings.tileStyle.collectAsState()
+    val liveStyle by c.settings.liveStyle.collectAsState()
     val vod = remember(c) { VodServices(c.user, c.catalog, c.client) { id -> c.vault.get(id) } }
     var playbackCount by remember { mutableStateOf(0) } // bumped when the player closes so "most watched" refreshes
     var playing by remember { mutableStateOf<Pair<PlayRequest, PlayerEnv>?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var again by remember { mutableStateOf(0) } // the open tab pressed again: its section starts over
     var ready by remember { mutableStateOf<com.borealis.tv.player.PreparedPlayer?>(null) }
     var opening by remember { mutableStateOf(false) }
     var placedByDirect by remember { mutableStateOf(false) } // Direct has already put the remote on the channel
@@ -198,7 +200,7 @@ private fun AppRoot(c: AppContainer, accountId: Long) {
         val done = withContext(Dispatchers.IO) {
             val a = c.user.account(accountId)
             val p = c.vault.get(accountId)
-            if (a == null || p == null || !refreshDue(c.settings.refreshMode.value, c.user.lastRefresh(accountId), System.currentTimeMillis())) false
+            if (a == null || p == null || !(c.catalog.needsYears(accountId) || refreshDue(c.settings.refreshMode.value, c.user.lastRefresh(accountId), System.currentTimeMillis()))) false
             else c.catalog.refresh(a, p) is RefreshResult.Done
         }
         if (done) { notice = "Liste actualisée"; kotlinx.coroutines.delay(5_000); notice = null }
@@ -211,7 +213,7 @@ private fun AppRoot(c: AppContainer, accountId: Long) {
         BackHandler(enabled = atStart && featured == null && playing == null && !adding) { quitAsked = true }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (playing != null || adding) 0f else 1f }.focusRequester(sections).focusGroup()) {
         val home: (() -> Unit)? = if (atStart) null else ({ atStart = true; featured = null })
-        Shell(section, { section = it; atStart = false; featured = null }, backEnabled = playing == null && !adding, onHome = home) {
+        Shell(section, { if (it == section && !atStart) again++; section = it; atStart = false; featured = null }, backEnabled = playing == null && !adding, onHome = home) {
             val film = featured
             if (atStart && film != null) {
                 BackHandler(enabled = playing == null) { featured = null }
@@ -222,13 +224,13 @@ private fun AppRoot(c: AppContainer, accountId: Long) {
             else if (atStart && homeStyle == "gallery") com.borealis.tv.ui.home.Gallery(accountId, c.catalog, billboard) { featuredSeries = it.series; featured = it.id }
             else if (atStart && homeStyle == "showpiece") com.borealis.tv.ui.home.Showpiece(accountId, c.catalog, billboard) { featuredSeries = it.series; featured = it.id }
             else if (atStart && homeStyle == "lounge") com.borealis.tv.ui.home.Lounge(accountId, c.catalog, billboard, onGo = { section = it; atStart = false; featured = null }) { featuredSeries = it.series; featured = it.id }
-            else if (atStart) Showcase(accountId, c.catalog, showcase) { featuredSeries = it.series; featured = it.id } else when (section) {
-                Section.LIVE -> AllChannels(accountId, c.user, c.catalog, ::playLive, liveSource, covered = playing != null || adding, lastLive = lastLive, engine = liveEngine)
+            else if (atStart) Showcase(accountId, c.catalog, showcase) { featuredSeries = it.series; featured = it.id } else androidx.compose.runtime.key(again) { when (section) {
+                Section.LIVE -> AllChannels(accountId, c.user, c.catalog, ::playLive, liveSource, covered = playing != null || adding, lastLive = lastLive, engine = liveEngine, style = liveStyle)
                 Section.MOVIES -> MoviesScreen(accountId, vod, ::playVod)
                 Section.SERIES -> SeriesScreen(accountId, vod, ::playVod)
                 Section.SEARCH -> com.borealis.tv.ui.search.SearchScreen(accountId, c, vod, liveEngine, covered = playing != null, onPlayLive = ::playLive, onPlayVod = ::playVod)
                 Section.SETTINGS -> SettingsScreen(accountId, c) { adding = true }
-            }
+            } }
         }
         }
         // The live picture: one surface, on the preview frame or full screen, under the player's controls

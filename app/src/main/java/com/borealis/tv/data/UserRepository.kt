@@ -53,7 +53,7 @@ class UserRepository(private val db: Db) {
             val a = arrayOf(id.toString())
             listOf("account" to "id", "category" to "account_id", "channel" to "account_id", "movie" to "account_id", "series" to "account_id",
                 "favorite" to "account_id", "watch_stat" to "account_id", "resume" to "account_id",
-                "category_filter" to "account_id", "track_pref" to "account_id", "dismissed" to "account_id")
+                "category_filter" to "account_id", "track_pref" to "account_id", "dismissed" to "account_id", "release" to "account_id")
                 .forEach { (t, col) -> w.delete(t, "$col=?", a) }
             w.setTransactionSuccessful()
         } finally { w.endTransaction() }

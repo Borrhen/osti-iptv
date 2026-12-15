@@ -107,4 +107,13 @@ class XtreamParserTest {
         org.junit.Assert.assertEquals(100_000L, list[0].startMs)
         org.junit.Assert.assertTrue(XtreamParser.parseShortEpg(com.google.gson.stream.JsonReader(java.io.StringReader("[]"))).isEmpty())
     }
+
+    private fun minutes(info: String) = XtreamParser.parseVodMeta(reader("""{"info":{$info}}"""))?.minutes
+
+    @Test
+    fun aLengthOfAFewMinutesIsNotBelieved() {
+        assertEquals(92, minutes(""" "duration_secs":"92","duration":"01:32:00" """))
+        assertNull(minutes(""" "duration_secs":"92" """))
+        assertEquals(105, minutes(""" "duration_secs":6300 """))
+    }
 }

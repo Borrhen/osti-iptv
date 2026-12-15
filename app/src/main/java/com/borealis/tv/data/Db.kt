@@ -18,10 +18,17 @@ class Db(context: Context, name: String? = "borealis.db") : SQLiteOpenHelper(con
 
     override fun onOpen(db: SQLiteDatabase) {
         // titles the viewer removed from "Continue watching" (their position is kept)
-        if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS dismissed(account_id INTEGER NOT NULL, kind INTEGER NOT NULL, item_id INTEGER NOT NULL, PRIMARY KEY(account_id, kind, item_id))")
+        if (!db.isReadOnly) createSide(db)
+    }
+
+    private fun createSide(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS release(account_id INTEGER NOT NULL, series INTEGER NOT NULL, id INTEGER NOT NULL, year INTEGER NOT NULL, PRIMARY KEY(account_id, series, id))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS tmdb(account_id INTEGER NOT NULL, series INTEGER NOT NULL, id INTEGER NOT NULL, tmdb TEXT NOT NULL, PRIMARY KEY(account_id, series, id))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS dismissed(account_id INTEGER NOT NULL, kind INTEGER NOT NULL, item_id INTEGER NOT NULL, PRIMARY KEY(account_id, kind, item_id))")
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        createSide(db)
         listOf(
             "CREATE TABLE category(account_id INTEGER NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(account_id, kind, id))",
             "CREATE TABLE channel(account_id INTEGER NOT NULL, stream_id INTEGER NOT NULL, name TEXT NOT NULL, logo TEXT, category_id TEXT NOT NULL, PRIMARY KEY(account_id, stream_id))",

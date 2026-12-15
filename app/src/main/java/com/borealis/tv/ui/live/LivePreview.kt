@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -78,26 +79,11 @@ import java.util.Locale
  * Nothing here can take the focus: no buttons, no controls; OK a second time on the channel opens it full screen.
  */
 @Composable
-fun PreviewPanel(channel: Channel?, favorite: Boolean, source: LiveSource?, engine: LiveEngine, playing: Boolean, modifier: Modifier = Modifier) {
+fun PreviewPanel(channel: Channel?, favorite: Boolean, source: LiveSource?, engine: LiveEngine, playing: Boolean, modifier: Modifier = Modifier, upcoming: Int = 3) {
     val t = LocalTheme.current
-    val shape = RoundedCornerShape(18.dp)
     Column(modifier.testTag("preview_panel"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.fillMaxWidth().height(HeaderHeight), contentAlignment = Alignment.CenterEnd) { Today() }
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(frameColour(), shape).border(1.dp, Color.White.copy(alpha = 0.22f), shape)
-                .padding(PictureInset).clip(RoundedCornerShape(PictureCorner)).background(Color.Black),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (channel == null) {
-                BasicText("OK : aperçu · OK encore : plein écran", style = tvStyle(color = t.textDim, fontSize = 8.sp))
-            } else {
-                // The picture itself is drawn by LiveVideoLayer, above this frame, at this very place
-                if (playing && source != null) MiniPlayer(channel.streamId, source, engine)
-                if (engine.failed) BasicText("Chaîne indisponible pour l'instant", style = tvStyle(color = t.textDim, fontSize = 14.sp))
-                Box(Modifier.fillMaxSize().onGloballyPositioned { engine.slot = it.boundsInRoot() })
-                DisposableEffect(engine) { onDispose { engine.slot = null } }
-            }
-        }
+        PreviewVideo(channel, source, engine, playing, Modifier.fillMaxWidth())
         if (channel == null) return@Column
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BasicText(
@@ -106,7 +92,83 @@ fun PreviewPanel(channel: Channel?, favorite: Boolean, source: LiveSource?, engi
             )
             FavBadge(on = favorite)
         }
-        if (source != null) Guide(channel.streamId, source)
+        if (source != null) Guide(channel.streamId, source, upcoming)
+    }
+}
+
+/** The preview's frame and its video. */
+@Composable
+internal fun PreviewVideo(channel: Channel?, source: LiveSource?, engine: LiveEngine, playing: Boolean, modifier: Modifier) {
+    val t = LocalTheme.current
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        modifier.aspectRatio(16f / 9f).background(frameColour(), shape).border(1.dp, Color.White.copy(alpha = 0.22f), shape)
+            .padding(PictureInset).clip(RoundedCornerShape(PictureCorner)).background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (channel == null) {
+            BasicText("OK : aperçu · OK encore : plein écran", style = tvStyle(color = t.textDim, fontSize = 8.sp))
+        } else {
+            // The picture itself is drawn by LiveVideoLayer, above this frame, at this very place
+            if (playing && source != null) MiniPlayer(channel.streamId, source, engine)
+            if (engine.failed) BasicText("Chaîne indisponible pour l'instant", style = tvStyle(color = t.textDim, fontSize = 14.sp))
+            Box(Modifier.fillMaxSize().onGloballyPositioned { engine.slot = it.boundsInRoot() })
+            DisposableEffect(engine) { onDispose { engine.slot = null } }
+        }
+    }
+}
+
+/** What is on, written large beside the picture: the channel, the programme with how far it is, then what follows. */
+@Composable
+internal fun OnAir(channel: Channel?, number: Int, favorite: Boolean, source: LiveSource?, modifier: Modifier = Modifier) {
+    val t = LocalTheme.current
+    val gold = Color(0xFFF1D9A0)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (channel == null) {
+            BasicText("Choisis une chaîne", style = tvStyle(color = t.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold))
+            BasicText("OK la montre ici, OK encore en plein écran. Maintiens OK pour la mettre en favori.", style = tvStyle(color = t.textDim, fontSize = 10.sp))
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(Color(0xFFFF4D5E)))
+            BasicText("En direct", style = tvStyle(color = t.text, fontSize = 10.sp, fontWeight = FontWeight.Bold))
+            if (number > 0) BasicText("chaîne $number", style = tvStyle(color = t.textDim, fontSize = 10.sp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BasicText(channel.name, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).testTag("preview_name"), style = tvStyle(color = t.text, fontSize = 20.sp, fontWeight = FontWeight.Bold))
+            FavBadge(on = favorite)
+        }
+        if (source == null) return@Column
+        val all by produceState<List<Programme>?>(null, channel.streamId) { value = null; delay(350); value = source.guide(channel.streamId) }
+        val now by produceState(System.currentTimeMillis()) { while (true) { delay(30_000); value = System.currentTimeMillis() } }
+        val hour = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
+        val list = all ?: return@Column
+        val ahead = list.filter { it.endMs > now }
+        if (ahead.isEmpty()) {
+            BasicText("Pas de guide TV pour cette chaîne", style = tvStyle(color = t.textDim, fontSize = 11.sp))
+            return@Column
+        }
+        val current = ahead.first().takeIf { it.startMs <= now }
+        if (current != null) {
+            BasicText(current.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = tvStyle(color = gold, fontSize = 14.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(top = 4.dp))
+            val done = ((now - current.startMs).toFloat() / (current.endMs - current.startMs)).coerceIn(0.02f, 1f)
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.14f))) {
+                Box(Modifier.fillMaxWidth(done).fillMaxHeight().background(t.accent))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                BasicText("${hour.format(Date(current.startMs))} – ${hour.format(Date(current.endMs))}", style = tvStyle(color = t.textDim, fontSize = 9.sp))
+                BasicText("encore ${((current.endMs - now) / 60_000).coerceAtLeast(1)} min", style = tvStyle(color = t.textDim, fontSize = 9.sp))
+            }
+            if (current.description.isNotEmpty()) BasicText(current.description, maxLines = 2, overflow = TextOverflow.Ellipsis, style = tvStyle(color = t.textDim, fontSize = 9.sp))
+        }
+        val next = ahead.drop(if (current != null) 1 else 0).take(2)
+        if (next.isNotEmpty()) BasicText("À suivre", style = tvStyle(color = t.text, fontSize = 10.sp, fontWeight = FontWeight.Bold), modifier = Modifier.padding(top = 4.dp))
+        next.forEach { p ->
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                BasicText(hour.format(Date(p.startMs)), style = tvStyle(color = t.accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
+                BasicText(p.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = tvStyle(color = t.text, fontSize = 10.sp))
+            }
+        }
     }
 }
 
@@ -302,7 +364,7 @@ private fun MiniPlayer(streamId: Int, source: LiveSource, engine: LiveEngine) {
 
 /** What is on now (with how far it is) and what comes next. */
 @Composable
-private fun Guide(streamId: Int, source: LiveSource) {
+private fun Guide(streamId: Int, source: LiveSource, upcoming: Int) {
     val t = LocalTheme.current
     val all by produceState<List<Programme>?>(null, streamId) { value = null; delay(350); value = source.guide(streamId) }
     val now by produceState(System.currentTimeMillis()) { while (true) { delay(30_000); value = System.currentTimeMillis() } }
@@ -328,7 +390,7 @@ private fun Guide(streamId: Int, source: LiveSource) {
                 BasicText(current.description, maxLines = 2, overflow = TextOverflow.Ellipsis, style = tvStyle(color = t.textDim, fontSize = 12.sp))
             }
         }
-        ahead.drop(if (current != null) 1 else 0).take(3).forEach { p ->
+        ahead.drop(if (current != null) 1 else 0).take(upcoming).forEach { p ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BasicText(at(p.startMs), style = tvStyle(color = t.textDim, fontSize = 13.sp))
                 BasicText(p.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = tvStyle(color = t.text, fontSize = 13.sp))

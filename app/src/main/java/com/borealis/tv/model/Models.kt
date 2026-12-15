@@ -15,6 +15,9 @@ data class Movie(
     val categoryId: String,
     val rating: Float?,
     val ext: String,
+    val year: Int? = null,
+    /** The TMDB number, when the list gives it: two copies of one film share it. */
+    val tmdb: String? = null,
 )
 
 data class Series(
@@ -26,6 +29,8 @@ data class Series(
     /** As the provider writes it ("Thriller, Drama"), when it does. */
     val genre: String? = null,
     val rating: Float? = null,
+    val year: Int? = null,
+    val tmdb: String? = null,
 )
 
 /** One entry of the TV guide. Times in milliseconds since 1970. */

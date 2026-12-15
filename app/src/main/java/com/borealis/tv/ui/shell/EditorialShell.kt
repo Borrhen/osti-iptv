@@ -103,9 +103,11 @@ internal fun EditorialShell(
         else { onHome?.invoke(); toBody++ }
     }
 
-    Box(Modifier.fillMaxSize().appBackground()) {
+    Box(Modifier.fillMaxSize()) {
+        // the room behind, painted once into its own layer rather than again with every frame
+        Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }.appBackground())
         if (cinema) {
-            androidx.compose.animation.Crossfade(ambient.image, Modifier.fillMaxSize(), animationSpec = androidx.compose.animation.core.tween(500), label = "backdrop") { u -> if (u != null) Backdrop(u) }
+            androidx.compose.animation.Crossfade(ambient.image, Modifier.fillMaxSize(), animationSpec = androidx.compose.animation.core.tween(250), label = "backdrop") { u -> if (u != null) Backdrop(u) }
         }
         // Cinema: the menu runs along the top inside the TV safe area (27 dp above, 48 dp aside); the screens add the rest of the side margin
         Box(Modifier.fillMaxSize().then(if (cinema && side) Modifier.padding(top = 27.dp, start = 68.dp + 20.dp, end = 20.dp) else if (cinema) Modifier.padding(top = 27.dp + CinemaBar, start = 20.dp, end = 20.dp) else Modifier.padding(bottom = BarHeight)).focusRestorer()) {
@@ -135,7 +137,7 @@ internal fun EditorialShell(
                     style = tvStyle(color = if (focused) t.bgDark else if (on) t.accent else t.textDim, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp),
                     modifier = Modifier.focusRequester(requesters.getValue(s)).onFocusChanged { focused = it.isFocused }
                         .clip(shape).background(if (focused) t.accent else Color.Transparent, shape)
-                        .clickable { if (on && onHome != null) onHome() else onSection(s); toBody++ }
+                        .clickable { onSection(s); toBody++ }
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                 )
             }
@@ -163,12 +165,9 @@ private fun androidx.compose.foundation.layout.BoxScope.CinemaBarRow(
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         // The name, large and heavy, with a band of light passing over the gold every few seconds
-        val clock = androidx.compose.animation.core.rememberInfiniteTransition(label = "wordmark")
-        val sweep by clock.animateFloat(
-            0f, 1f,
-            androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.keyframes { durationMillis = 6000; 0f at 0; 1f at 1500 using androidx.compose.animation.core.FastOutSlowInEasing; 1f at 6000 }),
-            label = "wordmarkSweep",
-        )
+        val shine = remember { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(Unit) { delay(600); shine.animateTo(1f, androidx.compose.animation.core.tween(1500, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
+        val sweep = shine.value
         val intro = remember { androidx.compose.animation.core.Animatable(0f) }
         LaunchedEffect(Unit) { intro.animateTo(1f, androidx.compose.animation.core.spring(0.55f, 220f)) }
         val band = Brush.horizontalGradient(
@@ -229,7 +228,7 @@ private fun androidx.compose.foundation.layout.BoxScope.CinemaBarRow(
         }
         Tab("Accueil", atStart, homeReq) { if (onHome != null) onPick(section, true) }
         listOf(Section.LIVE to "Direct", Section.MOVIES to "Films", Section.SERIES to "Séries", Section.SEARCH to "Recherche").forEach { (s, label) ->
-            Tab(label, s == section && !atStart, requesters.getValue(s)) { onPick(s, s == section && !atStart) }
+            Tab(label, s == section && !atStart, requesters.getValue(s)) { onPick(s, false) }
         }
         Box(Modifier.weight(1f))
         var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -240,7 +239,7 @@ private fun androidx.compose.foundation.layout.BoxScope.CinemaBarRow(
         androidx.compose.foundation.Canvas(
             Modifier.size(32.dp).focusRequester(gear).onFocusChanged { gearFocus = it.isFocused }.clip(RoundedCornerShape(50))
                 .background(if (gearFocus) Brush.linearGradient(listOf(t.accent, t.fill)) else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent)))
-                .clickable { onPick(Section.SETTINGS, section == Section.SETTINGS && !atStart) }.padding(7.dp),
+                .clickable { onPick(Section.SETTINGS, false) }.padding(7.dp),
         ) { drawSectionIcon(Section.SETTINGS, if (gearFocus) t.onFill else if (section == Section.SETTINGS && !atStart) t.text else t.textDim) }
     }
 }
@@ -291,7 +290,7 @@ private fun androidx.compose.foundation.layout.BoxScope.SideRail(
         }
         Item("Accueil", atStart, homeReq, { c -> drawHomeGlyph(c) }) { if (onHome != null) onPick(section, true) }
         listOf(Section.LIVE to "Direct", Section.MOVIES to "Films", Section.SERIES to "Séries", Section.SEARCH to "Recherche", Section.SETTINGS to "Réglages").forEach { (s, label) ->
-            Item(label, s == section && !atStart, requesters.getValue(s), { c -> drawSectionIcon(s, c) }) { onPick(s, s == section && !atStart) }
+            Item(label, s == section && !atStart, requesters.getValue(s), { c -> drawSectionIcon(s, c) }) { onPick(s, false) }
         }
     }
 }
@@ -315,7 +314,7 @@ private fun Backdrop(url: String) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var aspect by remember(url) { mutableStateOf(2f / 3f) }
     fun request(w: Int, h: Int) = coil.request.ImageRequest.Builder(context).data(url).size(w, h).build()
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }) {
         coil.compose.AsyncImage(
             model = request(48, 72), contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, alpha = 0.30f,
             modifier = Modifier.fillMaxSize(),

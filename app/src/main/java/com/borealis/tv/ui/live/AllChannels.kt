@@ -3,6 +3,7 @@
 package com.borealis.tv.ui.live
 
 import com.borealis.tv.ui.shell.fadeEdges
+import com.borealis.tv.ui.shell.fadeSides
 import com.borealis.tv.ui.theme.glass
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -83,7 +84,11 @@ fun AllChannels(
     accountId: Long, user: UserRepository, catalog: CatalogRepository, onPlay: (Channel, List<Channel>) -> Unit,
     source: LiveSource? = null, covered: Boolean = false, lastLive: Int? = null,
     engine: LiveEngine = remember { LiveEngine() },
+    /** "classic": categories, list, preview. "banner": categories across the top, big preview. "stage": picture and programme above a ribbon of channels. */
+    style: String = "classic",
 ) {
+    val stage = style == "stage"
+    val banner = style == "banner"
     // Leaving the section ends the stream
     DisposableEffect(engine) { onDispose { engine.release() } }
     val t = LocalTheme.current
@@ -95,6 +100,10 @@ fun AllChannels(
     var loaded by remember { mutableStateOf(false) }
     var end by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
+    fun shownLines() = list.layoutInfo.visibleItemsInfo.map { it.index }
+    fun firstShown() = list.firstVisibleItemIndex
+    suspend fun showLine(i: Int) { list.scrollToItem(i) }
+    var here by remember { mutableStateOf(0) } // place of the channel under the remote
     var preview by remember { mutableStateOf<Channel?>(null) }
     val previewRow = remember { FocusRequester() }
     // Zapping in full screen: the preview follows at once (hidden), so coming back shows the same channel without a reload
@@ -122,9 +131,9 @@ fun AllChannels(
     val entry = remember { FocusRequester() }
     val entryIndex by remember {
         androidx.compose.runtime.derivedStateOf {
-            val shown = list.layoutInfo.visibleItemsInfo.map { it.index }
+            val shown = shownLines()
             val chosen = items.indexOfFirst { it.streamId == preview?.streamId }
-            if (chosen in shown) chosen else list.firstVisibleItemIndex
+            if (chosen in shown) chosen else firstShown()
         }
     }
     // Back from full screen: the playing channel takes the remote in the very frame the player leaves, so it is never
@@ -132,7 +141,7 @@ fun AllChannels(
     LaunchedEffect(covered, preview) {
         if (!covered) return@LaunchedEffect
         val i = items.indexOfFirst { it.streamId == preview?.streamId }
-        if (i >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == i }) list.scrollToItem((i - 2).coerceAtLeast(0))
+        if (i >= 0 && i !in shownLines()) showLine((i - 2).coerceAtLeast(0))
     }
     var wasCovered by remember { mutableStateOf(false) }
     // Asked twice in a row, with no picture drawn between the two: the first request only brings the remote into the
@@ -166,7 +175,7 @@ fun AllChannels(
         end = query.isNotBlank() || selected == FAV || selected == TOP || first.size < PAGE
         loaded = true
     }
-    LoadMoreWhenNearEnd(list, items.size, end, loaded) {
+    LoadMoreWhenNearEnd({ shownLines().lastOrNull() ?: -1 }, items.size, end, loaded) {
         val cat = selected
         if (cat != null && cat != FAV && cat != TOP && query.isBlank()) {
             val more = withContext(Dispatchers.IO) { catalog.channels(accountId, cat, PAGE, items.size) }
@@ -175,7 +184,156 @@ fun AllChannels(
         }
     }
 
-    Row(Modifier.fillMaxSize().padding(start = 12.dp, top = 20.dp, end = 20.dp).onPreviewKeyEvent { e ->
+    // one line of the list, or one card of the ribbon: same remote rules everywhere
+    @Composable
+    fun Entry(index: Int, c: Channel) {
+        val chosen = c.streamId == preview?.streamId
+        val modifier = (if (chosen) Modifier.focusRequester(previewRow) else Modifier).then(if (index == entryIndex) Modifier.focusRequester(entry) else Modifier)
+            .then(if (c.streamId == nextId) Modifier.focusRequester(nextRow) else Modifier)
+            .onFocusChanged { if (it.hasFocus) { onFirstLine = index == 0; here = index } }
+        val favorite = favState?.has(Kind.LIVE, c.streamId) == true
+        val hold = {
+            if (selected == FAV && query.isBlank()) {
+                stillHeld = true
+                val next = items.getOrNull(index + 1) ?: items.getOrNull(index - 1)
+                scope.launch {
+                    if (next != null) {
+                        nextId = next.streamId
+                        androidx.compose.runtime.withFrameNanos {}
+                        runCatching { nextRow.requestFocus() }
+                    } else runCatching { selectedCategory.requestFocus() }
+                    favState?.toggle(Kind.LIVE, c.streamId)
+                }
+            } else favState?.toggle(Kind.LIVE, c.streamId)
+            Unit
+        }
+        val open = { if (chosen) onPlay(c, items.toList()) else preview = c }
+        if (stage) com.borealis.tv.ui.common.RibbonCard(c, index + 1, modifier, favorite = favorite, previewing = chosen, onLongClick = hold, onClick = open)
+        else ChannelTile(c, modifier, favorite = favorite, previewing = chosen, compact = true, onLongClick = hold, onClick = open)
+    }
+
+    // Left goes back to the category, Up from the first line to the search field
+    val listKeys = Modifier.onPreviewKeyEvent { e ->
+        val down = e.type == KeyEventType.KeyDown
+        when {
+            e.key == Key.DirectionUp && onFirstLine -> { if (down) runCatching { searchBox.requestFocus() }; true }
+            e.key == Key.DirectionLeft -> { if (down && !banner) runCatching { selectedCategory.requestFocus() }.onFailure { runCatching { firstCategory.requestFocus() } }; true }
+            e.key == Key.DirectionRight -> true
+            else -> false
+        }
+    }
+    val ribbonKeys = Modifier.onPreviewKeyEvent { e ->
+        val down = e.type == KeyEventType.KeyDown
+        when {
+            e.key == Key.DirectionUp -> { if (down) runCatching { selectedCategory.requestFocus() }.onFailure { runCatching { searchBox.requestFocus() } }; true }
+            e.key == Key.DirectionDown -> true
+            e.key == Key.DirectionLeft && here == 0 -> true
+            e.key == Key.DirectionRight && here >= items.lastIndex -> true
+            else -> false
+        }
+    }
+
+    @Composable
+    fun Lines(modifier: Modifier) {
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.borealis.tv.ui.shell.wholeItemSteps(8.dp, 8.dp, 2)) {
+            LazyColumn(
+                modifier.testTag("channel_grid").fadeEdges().then(listKeys), state = list,
+                contentPadding = PaddingValues(top = 8.dp, bottom = 40.dp, start = 6.dp, end = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                itemsIndexed(items, key = { _, c -> c.streamId }) { index, c -> Entry(index, c) }
+            }
+        }
+    }
+
+    val emptyText = if (query.isNotBlank()) "Aucun résultat" else if (selected == FAV) "Aucun favori : maintiens OK sur une chaîne pour en ajouter" else if (selected == TOP) "Aucune chaîne regardée pour l'instant" else "Aucune chaîne dans cette catégorie"
+
+    @Composable
+    fun Category(i: Int, c: Category, modifier: Modifier, centred: Boolean = false) {
+        val shape = RoundedCornerShape(if (centred) 50.dp else 12.dp)
+        BasicText(
+            if (c.id == FAV && favoriteCount > 0) "${c.name}  ($favoriteCount)" else c.name, maxLines = if (centred) 1 else 2, overflow = TextOverflow.Ellipsis,
+            style = tvStyle(color = if (c.id == selected && query.isBlank()) t.accent else t.text, fontSize = if (centred) 9.sp else 8.sp, fontWeight = if (c.id == selected) FontWeight.Bold else FontWeight.SemiBold),
+            modifier = modifier.then(if (i == 0) Modifier.focusRequester(firstCategory) else Modifier).then(if (c.id == selected) Modifier.focusRequester(selectedCategory) else Modifier)
+                .focusHighlight(shape, if (centred) 1.06f else 1.03f).then(if (c.id == selected && query.isBlank()) Modifier.glass(shape) else Modifier.clip(shape))
+                .clickable { query = ""; selected = c.id }.padding(horizontal = if (centred) 13.dp else 10.dp, vertical = 7.dp),
+        )
+    }
+
+    @Composable
+    fun Middle(modifier: Modifier) {
+        Column(modifier.onFocusChanged { inChannels = it.hasFocus }) {
+            Box(Modifier.fillMaxWidth().height(HeaderHeight).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                TvTextField(query, { query = it }, modifier = Modifier.focusRequester(searchBox), hint = "Rechercher une chaîne", ime = ImeAction.Search)
+            }
+            if (loaded && items.isEmpty()) {
+                BasicText(
+                    emptyText,
+                    style = tvStyle(color = t.textDim, fontSize = 9.sp), modifier = Modifier.padding(top = 24.dp),
+                )
+            }
+            Lines(Modifier.fillMaxSize())
+        }
+    }
+
+    if (stage) Column(Modifier.fillMaxSize().padding(start = 28.dp, top = 12.dp, end = 28.dp).onPreviewKeyEvent { e ->
+        if (!stillHeld || (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter)) return@onPreviewKeyEvent false
+        if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) { stillHeld = false; false } else true
+    }) {
+        fun toRibbon() = runCatching { if (items.isEmpty()) Unit else entry.requestFocus() }
+        val chips = rememberLazyListState()
+        Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.lazy.LazyRow(
+                state = chips, modifier = Modifier.weight(1f).fadeSides(chips, 40.dp).onPreviewKeyEvent { e ->
+                    if (e.key == Key.DirectionDown) { if (e.type == KeyEventType.KeyDown) toRibbon(); true } else false
+                },
+                horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
+            ) {
+                itemsIndexed(categories, key = { _, c -> c.id }) { i, c -> Category(i, c, Modifier, centred = true) }
+            }
+            Box(Modifier.width(230.dp).padding(start = 10.dp).onPreviewKeyEvent { e ->
+                if (e.key == Key.DirectionDown) { if (e.type == KeyEventType.KeyDown) toRibbon(); true } else false
+            }) {
+                TvTextField(query, { query = it }, modifier = Modifier.focusRequester(searchBox), hint = "Rechercher", ime = ImeAction.Search)
+            }
+        }
+        val at = items.indexOfFirst { it.streamId == preview?.streamId }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp).height(270.dp), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+            PreviewVideo(preview, source, engine, !covered, Modifier.width(480.dp))
+            OnAir(preview, at + 1, favorite = preview?.let { favState?.has(Kind.LIVE, it.streamId) } == true, source = source, modifier = Modifier.weight(1f).fillMaxHeight())
+        }
+        Box(Modifier.fillMaxWidth().padding(top = 4.dp).onFocusChanged { inChannels = it.hasFocus }) {
+            if (loaded && items.isEmpty()) BasicText(emptyText, style = tvStyle(color = t.textDim, fontSize = 11.sp), modifier = Modifier.padding(top = 24.dp, start = 6.dp))
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.borealis.tv.ui.shell.wholeItemSteps(48.dp, 48.dp, 1)) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    Modifier.fillMaxWidth().fadeSides(list, 44.dp).testTag("channel_grid").then(ribbonKeys), state = list,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                ) {
+                    itemsIndexed(items, key = { _, c -> c.streamId }) { index, c -> Entry(index, c) }
+                }
+            }
+        }
+    } else if (banner) Column(Modifier.fillMaxSize().padding(start = 28.dp, top = 14.dp, end = 20.dp).onPreviewKeyEvent { e ->
+        // the OK still held after a long press must not act on whatever got the remote next
+        if (!stillHeld || (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter)) return@onPreviewKeyEvent false
+        if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) { stillHeld = false; false } else true
+    }) {
+        // the categories across the top; Down goes into the channels
+        androidx.compose.foundation.lazy.LazyRow(
+            Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+                if (e.key == Key.DirectionDown) { if (e.type == KeyEventType.KeyDown) runCatching { if (items.isEmpty()) searchBox.requestFocus() else entry.requestFocus() }; true } else false
+            },
+            horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 6.dp),
+        ) {
+            itemsIndexed(categories, key = { _, c -> c.id }) { i, c -> Category(i, c, Modifier, centred = true) }
+        }
+        Row(Modifier.fillMaxSize()) {
+            Middle(Modifier.width(520.dp).fillMaxHeight())
+            PreviewPanel(
+                preview, favorite = preview?.let { favState?.has(Kind.LIVE, it.streamId) } == true, source = source, engine = engine, playing = !covered,
+                modifier = Modifier.weight(1f).padding(start = 18.dp), upcoming = 0,
+            )
+        }
+    } else Row(Modifier.fillMaxSize().padding(start = 12.dp, top = 20.dp, end = 20.dp).onPreviewKeyEvent { e ->
         // the OK still held after a long press must not act on whatever got the remote next
         if (!stillHeld || (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter)) return@onPreviewKeyEvent false
         if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) { stillHeld = false; false } else true
@@ -192,66 +350,10 @@ fun AllChannels(
                 },
                 verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 40.dp, start = 10.dp, end = 10.dp),
             ) {
-            itemsIndexed(categories, key = { _, c -> c.id }) { i, c ->
-                val shape = RoundedCornerShape(12.dp)
-                BasicText(
-                    if (c.id == FAV && favoriteCount > 0) "${c.name}  ($favoriteCount)" else c.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    style = tvStyle(color = if (c.id == selected && query.isBlank()) t.accent else t.text, fontSize = 8.sp, fontWeight = if (c.id == selected) FontWeight.Bold else FontWeight.SemiBold),
-                    modifier = Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(firstCategory) else Modifier).then(if (c.id == selected) Modifier.focusRequester(selectedCategory) else Modifier).focusHighlight(shape, 1.03f).then(if (c.id == selected && query.isBlank()) Modifier.glass(shape) else Modifier.clip(shape))
-                        .clickable { query = ""; selected = c.id }.padding(horizontal = 10.dp, vertical = 7.dp),
-                )
-            }
+                itemsIndexed(categories, key = { _, c -> c.id }) { i, c -> Category(i, c, Modifier.fillMaxWidth()) }
             }
         }
-        Column(Modifier.width(340.dp).fillMaxHeight().padding(start = 8.dp).onFocusChanged { inChannels = it.hasFocus }) {
-            Box(Modifier.fillMaxWidth().height(HeaderHeight).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-                TvTextField(query, { query = it }, modifier = Modifier.focusRequester(searchBox), hint = "Rechercher une chaîne", ime = ImeAction.Search)
-            }
-            if (loaded && items.isEmpty()) {
-                BasicText(
-                    if (query.isNotBlank()) "Aucun résultat" else if (selected == FAV) "Aucun favori : maintiens OK sur une chaîne pour en ajouter" else if (selected == TOP) "Aucune chaîne regardée pour l'instant" else "Aucune chaîne dans cette catégorie",
-                    style = tvStyle(color = t.textDim, fontSize = 9.sp), modifier = Modifier.padding(top = 24.dp),
-                )
-            }
-            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.borealis.tv.ui.shell.wholeItemSteps(8.dp, 8.dp, 2)) {
-            LazyColumn(
-                Modifier.fillMaxSize().testTag("channel_grid").fadeEdges().onPreviewKeyEvent { e ->
-                    if (e.key == Key.DirectionUp && onFirstLine) {
-                        if (e.type == KeyEventType.KeyDown) runCatching { searchBox.requestFocus() }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (e.key != Key.DirectionLeft) return@onPreviewKeyEvent false
-                    if (e.type == KeyEventType.KeyDown) runCatching { selectedCategory.requestFocus() }.onFailure { runCatching { firstCategory.requestFocus() } }
-                    true
-                }, state = list,
-                contentPadding = PaddingValues(top = 8.dp, bottom = 40.dp, start = 6.dp, end = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                itemsIndexed(items, key = { _, c -> c.streamId }) { index, c ->
-                    val chosen = c.streamId == preview?.streamId
-                    ChannelTile(
-                        c, (if (chosen) Modifier.focusRequester(previewRow) else Modifier).then(if (index == entryIndex) Modifier.focusRequester(entry) else Modifier)
-                            .then(if (c.streamId == nextId) Modifier.focusRequester(nextRow) else Modifier)
-                            .onFocusChanged { if (it.hasFocus) onFirstLine = index == 0 },
-                        favorite = favState?.has(Kind.LIVE, c.streamId) == true, previewing = chosen, compact = true,
-                        onLongClick = {
-                            if (selected == FAV && query.isBlank()) {
-                                stillHeld = true
-                                val next = items.getOrNull(index + 1) ?: items.getOrNull(index - 1)
-                                scope.launch {
-                                    if (next != null) {
-                                        nextId = next.streamId
-                                        androidx.compose.runtime.withFrameNanos {}
-                                        runCatching { nextRow.requestFocus() }
-                                    } else runCatching { selectedCategory.requestFocus() }
-                                    favState?.toggle(Kind.LIVE, c.streamId)
-                                }
-                            } else favState?.toggle(Kind.LIVE, c.streamId)
-                        },
-                    ) { if (chosen) onPlay(c, items.toList()) else preview = c }
-                }
-            }
-            }
-        }
+        Middle(Modifier.width(340.dp).fillMaxHeight().padding(start = 8.dp))
         PreviewPanel(
             preview, favorite = preview?.let { favState?.has(Kind.LIVE, it.streamId) } == true, source = source, engine = engine, playing = !covered,
             modifier = Modifier.weight(1f).padding(start = 12.dp),
@@ -261,10 +363,10 @@ fun AllChannels(
 
 /** Calls [load] once each time the user gets within 12 items of the end of what is loaded. */
 @Composable
-private fun LoadMoreWhenNearEnd(grid: LazyListState, size: Int, end: Boolean, loaded: Boolean, load: suspend () -> Unit) {
-    LaunchedEffect(grid, size, end, loaded) {
+private fun LoadMoreWhenNearEnd(lastShown: () -> Int, size: Int, end: Boolean, loaded: Boolean, load: suspend () -> Unit) {
+    LaunchedEffect(size, end, loaded) {
         if (end || !loaded) return@LaunchedEffect
-        snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
+        snapshotFlow { lastShown() }.collect { last ->
             if (last >= size - 12 && size > 0) { load(); return@collect }
         }
     }

@@ -65,94 +65,40 @@ class Rail(val title: String, val cards: List<Card>)
 internal val MONTH: String = java.text.SimpleDateFormat("MMMM", java.util.Locale.FRANCE).format(java.util.Date()).replaceFirstChar { it.uppercase() }
 internal val TOP_FILMS = "Top 20 films $MONTH"
 internal val TOP_SERIES = "Top 20 séries $MONTH"
-private const val ASK_AT_MOST = 24
 
 /** What the billboard keeps while a page covers it: the rails drawn at this start and the tile to come back to. */
 class BillboardState {
     var rails by mutableStateOf<List<Rail>?>(null)
     var drawnFor = -1
     var lastKey by mutableStateOf<String?>(null)
-    /** "Surprends-moi": each press draws the rails again. */
-    var round by androidx.compose.runtime.mutableIntStateOf(0)
-    var drawnRound = 0
-    /** Film sheets already asked of the provider, by film id. */
-    val meta = HashMap<Int, com.borealis.tv.xtream.VodMeta>()
 }
 
-/** The rails every alternative start screen draws from: drawn once per start (and per refreshed playlist), kept in [state]. */
+/** The rails every start screen draws from: worked out from the list on the TV, kept in [state]. */
 @Composable
-fun rememberRails(
-    accountId: Long, catalog: CatalogRepository, state: BillboardState,
-    /** The genre the provider's sheet gives a film, asked for the few much watched films whose category says nothing. */
-    filmGenre: (suspend (Int) -> String?)? = null,
-): List<Rail>? {
+fun rememberRails(accountId: Long, catalog: CatalogRepository, state: BillboardState): List<Rail>? {
     val version by catalog.catalogVersion.collectAsState()
-    val rails by produceState(state.rails, accountId, version, state.round) {
-        if (state.drawnFor == version && state.drawnRound == state.round && state.rails != null) return@produceState
-        // At the start the charts of last time show at once; they are worked out again only once a day, for next time
-        val folder = withContext(Dispatchers.IO) { catalog.cacheFolder() }
-        val saved = if (state.round == 0 && version == 0) withContext(Dispatchers.IO) { HomeCache.read(folder, accountId) } else null
-        if (saved != null) {
-            value = saved.rails; state.rails = saved.rails; state.drawnFor = version; state.drawnRound = state.round
-            if (saved.day == HomeCache.today()) return@produceState
-        }
-        var toAsk = emptyList<Int>()
+    LaunchedEffect(accountId, version) {
+        if (state.drawnFor == version && state.rails != null) return@LaunchedEffect
         val started = System.currentTimeMillis()
         val drawn = withContext(Dispatchers.IO) {
-            val random = Random(System.nanoTime())
-            val films = catalog.categories(accountId, Kind.MOVIE)
-            fun cards(band: String, rows: List<Triple<Int, String, String>>, series: Boolean = false) =
-                rows.shuffled(random).take(18).map { (id, title, image) -> Card(id, title, image, band, series) }
-            // The two charts: French or English versions, this year's first, most watched first
-            val seriesCats = catalog.categories(accountId, Kind.SERIES)
-            val netflix = NetflixTop.load(catalog.cacheFolder())
-            val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-            val older = state.round > 0
-            fun entries(series: Boolean, strict: Boolean): List<ChartEntry> {
-                val cats = (if (series) seriesCats else films)
-                val names = cats.associate { it.id to it.name }
-                val allowed = allowedCategories(cats).toSet()
-                val out = ArrayList<ChartEntry>()
-                catalog.chartRows(accountId, series, if (older) (year - 5..year).toList() else listOf(year)) { id, name, poster, category, rating, genre ->
-                    if (category !in allowed || (!older && releaseYear(name) != year)) return@chartRows
-                    val label = names[category].orEmpty()
-                    val version = versionOf(name, label, strict) ?: return@chartRows
-                    out += ChartEntry(id, name, poster, label + " " + genre.orEmpty(), rating, version)
+            val folder = catalog.cacheFolder()
+            val stamp = catalog.refreshedAt(accountId)
+            // the same list on the same day: what was kept is already right
+            HomeCache.read(folder, accountId)?.takeIf { it.day == HomeCache.today() && it.stamp == stamp && state.rails == null }?.rails
+                ?: run {
+                    val pool = localCharts(accountId, catalog)
+                    fun rail(title: String, list: List<ChartEntry>, series: Boolean) =
+                        Rail(title, list.map { e -> Card(e.id, e.name, e.poster, title, series, shownNote(e.rating), e.year, genreName(e.genres)) })
+                    val charts = listOf(rail(TOP_FILMS, pool.films, false), rail(TOP_SERIES, pool.shows, true)).filter { it.cards.isNotEmpty() }
+                    HomeCache.write(folder, accountId, stamp, charts)
+                    charts + otherRails(accountId, catalog, Random(System.nanoTime()))
                 }
-                return out
-            }
-            var filmEntries = entries(false, true)
-            var showEntries = entries(true, true)
-            if (filmEntries.isEmpty() && showEntries.isEmpty()) { filmEntries = entries(false, false); showEntries = entries(true, false) }
-            // Much watched films whose category names no genre: their sheet is asked, a few at a time, and remembered
-            val known = FilmGenres.read(catalog.cacheFolder())
-            val unknown = filmEntries.filter { genreTier(it.genres) == null && NetflixTop.key(displayTitle(it.name)) in netflix.films }.map { it.id }
-            toAsk = unknown.filterNot { it in known }.take(ASK_AT_MOST)
-            val genres = known
-            val withGenres = filmEntries.map { e -> genres[e.id]?.let { ChartEntry(e.id, e.name, e.poster, e.genres + " " + it, e.rating, e.version) } ?: e }
-            fun cardsOf(band: String, list: List<ChartEntry>, series: Boolean) = list.map { Card(it.id, it.name, it.poster, band, series) }
-            val topFilms = cardsOf(TOP_FILMS, chart(withGenres, netflix.films, year, older, random), false)
-            val topShows = cardsOf(TOP_SERIES, chart(showEntries, netflix.series, year, older, random), true)
-            buildList {
-                add(Rail(TOP_FILMS, topFilms))
-                add(Rail(TOP_SERIES, topShows))
-                pickBands(films).forEach { b -> add(Rail(b.title, cards(b.title, catalog.latestPosters(accountId, b.categoryIds, 80)))) }
-                add(Rail("Séries récentes", cards("Séries récentes", catalog.latestSeries(accountId, 80), series = true)))
-            }.filter { it.cards.isNotEmpty() }.let { list ->
-                val all = list.flatMap { it.cards }
-                val films = catalog.ratings(accountId, false, all.filter { !it.series }.map { it.id })
-                val shows = catalog.ratings(accountId, true, all.filter { it.series }.map { it.id })
-                list.map { r -> Rail(r.title, r.cards.map { c -> Card(c.id, c.title, c.image, c.band, c.series, (if (c.series) shows else films)[c.id]) }) }
-            }
         }
-        withContext(Dispatchers.IO) { HomeCache.write(folder, accountId, drawn) }
-        android.util.Log.i("OstiTop", "charts in ${System.currentTimeMillis() - started} ms")
-        // charts already on screen are not swapped under the remote: the new ones wait for the next opening
-        if (saved == null) { value = drawn; state.rails = drawn; state.drawnFor = version; state.drawnRound = state.round }
-        // the sheets of much watched films without a genre are read quietly afterwards, one by one, for the next draw
-        if (filmGenre != null) toAsk.forEach { id -> FilmGenres.ask(folder, listOf(id), filmGenre) }
+        android.util.Log.i("OstiTop", "home ready in ${System.currentTimeMillis() - started} ms")
+        state.rails = drawn
+        state.drawnFor = version
     }
-    return rails
+    return state.rails
 }
 
 /**

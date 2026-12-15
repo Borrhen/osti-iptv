@@ -47,7 +47,7 @@ fun Modifier.focusGlass(focused: Boolean, shape: Shape, scaleOnFocus: Float = 1f
     val context = androidx.compose.ui.platform.LocalContext.current
     val motionOff = androidx.compose.runtime.remember { android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
     androidx.compose.runtime.LaunchedEffect(focused, cinema) {
-        if (cinema && focused && !motionOff) while (true) { sweep.snapTo(0f); sweep.animateTo(360f, androidx.compose.animation.core.tween(2800, easing = androidx.compose.animation.core.LinearEasing)) }
+        if (cinema && focused && !motionOff) { sweep.snapTo(0f); sweep.animateTo(360f, androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
     }
     // Only the size moves, as a layer: a modest TV processor redraws nothing while it does
     val lift = animateFloatAsState(if (focused) 1f else 0f, spring(dampingRatio = 0.82f, stiffness = 650f), label = "focusLift")

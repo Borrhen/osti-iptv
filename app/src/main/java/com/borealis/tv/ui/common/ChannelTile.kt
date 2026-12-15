@@ -4,6 +4,8 @@ import com.borealis.tv.ui.theme.glass
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -73,5 +75,33 @@ fun ChannelTile(channel: Channel, modifier: Modifier = Modifier, favorite: Boole
             style = tvStyle(color = if (previewing) t.accent else t.text, fontSize = if (compact) 9.sp else 13.sp, fontWeight = if (previewing) FontWeight.SemiBold else FontWeight.Normal),
         )
         FavBadge(size = if (compact) 15.dp else 22.dp, on = favorite)
+    }
+}
+
+/** A channel on the ribbon: its number, its picture, its name; a gold foot under the one playing. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun RibbonCard(channel: Channel, number: Int, modifier: Modifier = Modifier, favorite: Boolean = false, previewing: Boolean = false, onLongClick: () -> Unit = {}, onClick: () -> Unit) {
+    val t = LocalTheme.current
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier.width(124.dp).height(90.dp).testTag("channel_tile").focusHighlight(shape, 1.07f).glass(shape, strong = previewing).clip(shape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+    ) {
+        BasicText("$number", style = tvStyle(color = if (previewing) t.accent else t.textDim, fontSize = 9.sp, fontWeight = FontWeight.Bold), modifier = Modifier.align(Alignment.TopStart).padding(start = 9.dp, top = 6.dp))
+        Box(Modifier.align(Alignment.Center).width(70.dp).height(40.dp), contentAlignment = Alignment.Center) {
+            var broken by remember(channel.logo) { mutableStateOf(false) }
+            if (channel.logo == null || broken) BasicText(channel.name.trim().firstOrNull()?.uppercase() ?: "?", style = tvStyle(color = t.textDim, fontSize = 20.sp, fontWeight = FontWeight.Bold))
+            else AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current).data(channel.logo).size(256, 184).allowRgb565(false).build(),
+                contentDescription = null, contentScale = ContentScale.Fit, filterQuality = FilterQuality.High, onError = { broken = true }, modifier = Modifier.fillMaxSize(),
+            )
+        }
+        BasicText(
+            channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 6.dp, vertical = 7.dp),
+            style = tvStyle(color = if (previewing) t.accent else t.text, fontSize = 8.sp, fontWeight = if (previewing) FontWeight.Bold else FontWeight.Normal),
+        )
+        FavBadge(Modifier.align(Alignment.TopEnd).padding(4.dp), size = 14.dp, on = favorite)
+        if (previewing) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(t.accent))
     }
 }

@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -71,7 +73,6 @@ private class MovieInfo(val title: String, val poster: String?, val rating: Floa
 
 private enum class Panel { Info, Similar }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun MovieDetail(accountId: Long, movieId: Int, services: VodServices, onPlay: (PlayRequest) -> Unit, onOpenOther: (Int) -> Unit = {}) {
     val t = LocalTheme.current
@@ -115,11 +116,6 @@ fun MovieDetail(accountId: Long, movieId: Int, services: VodServices, onPlay: (P
         ) { panel = null }
         return
     }
-    if (panel == Panel.Similar) {
-        SimilarPanel("Films similaires", similar, Kind.MOVIE, { panel = null }) { panel = null; onOpenOther(it) }
-        return
-    }
-
     fun play(from: Long) = scope.launch {
         val url = withContext(Dispatchers.IO) {
             val a = services.user.account(accountId); val pass = services.password(accountId)
@@ -128,29 +124,110 @@ fun MovieDetail(accountId: Long, movieId: Int, services: VodServices, onPlay: (P
         onPlay(PlayRequest(Kind.MOVIE, movieId.toString(), m.title, url, null, from))
     }
 
-    Row(Modifier.fillMaxSize().padding(start = 36.dp, top = 36.dp, end = 36.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-        Box(Modifier.width(220.dp)) { PosterCard(Poster(movieId, m.title, m.poster)) }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            BasicText(m.title, style = tvStyle(color = t.text, fontSize = 26.sp, fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            BasicText(listOfNotNull(m.rating?.let { "★ %.1f".format(it) }, m.ext.uppercase()).joinToString("  ·  "), style = tvStyle(color = t.accent, fontSize = 13.sp))
-            BasicText(m.plot ?: "Pas de synopsis.", style = tvStyle(color = t.textDim, fontSize = 12.sp), maxLines = 6, overflow = TextOverflow.Ellipsis)
-            // one row, one height: Lecture first, the others on its right, the left edge on the text above
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.focusRequester(first)) { com.borealis.tv.ui.common.MediaAction(if (resumeMs > 5_000) "Reprendre à ${formatTime(resumeMs)}" else "Lecture", com.borealis.tv.ui.common.ActionIcon.Play, primary = true, progress = if (resumeMs > 5_000 && resumeFraction > 0f) resumeFraction else null) { play(resumeMs) } }
-                if (resumeMs > 5_000) com.borealis.tv.ui.common.MediaAction("Depuis le début", com.borealis.tv.ui.common.ActionIcon.Restart, primary = false) { play(0) }
-                com.borealis.tv.ui.common.MediaAction(
-                    if (favorite) "Dans mes favoris" else "Favoris", if (favorite) com.borealis.tv.ui.common.ActionIcon.HeartFilled else com.borealis.tv.ui.common.ActionIcon.Heart, primary = false,
-                ) { scope.launch { favorite = withContext(Dispatchers.IO) { services.user.toggleFavorite(accountId, Kind.MOVIE, movieId) }; favs?.refresh(Kind.MOVIE) } }
-                com.borealis.tv.ui.common.MediaAction("Infos", com.borealis.tv.ui.common.ActionIcon.Info, primary = false) { panel = Panel.Info }
-                if (similar.isNotEmpty()) com.borealis.tv.ui.common.MediaAction("Similaires", com.borealis.tv.ui.common.ActionIcon.Similar, primary = false) { panel = Panel.Similar }
+    val mt = m.meta
+    val minutes = mt?.minutes?.let { if (it >= 60) "${it / 60} h ${"%02d".format(it % 60)}" else "$it min" }
+    PageArt(movieId, m.poster)
+    Column(Modifier.fillMaxSize().testTag("film_page").padding(start = 28.dp, top = 16.dp)) {
+        PageTitle(com.borealis.tv.ui.home.displayTitle(m.title))
+        Facts(m.rating, listOfNotNull(mt?.year ?: com.borealis.tv.ui.home.releaseYear(m.title).takeIf { it > 0 }?.toString(), minutes, mt?.genre?.split(',', '/')?.take(2)?.joinToString(", ") { it.trim() }?.takeIf { it.isNotBlank() }, m.ext.uppercase()))
+        BasicText(m.plot ?: "Pas de synopsis.", style = tvStyle(color = t.text.copy(alpha = 0.86f), fontSize = 11.sp).copy(lineHeight = 17.sp, shadow = soft), maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp).width(520.dp))
+        val people = mt?.cast?.split(',')?.take(3)?.joinToString(", ") { it.trim() }?.takeIf { it.isNotBlank() }
+        if (people != null) BasicText("Avec $people", style = tvStyle(color = t.textDim, fontSize = 9.sp).copy(shadow = soft), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp).width(520.dp))
+        // one row, one height: Lecture first, the others on its right
+        val rail = remember { FocusRequester() }
+        val tile = remember { FocusRequester() }
+        Row(Modifier.padding(top = 14.dp).onPreviewKeyEvent { e ->
+            // Down from any button goes to the row, on the tile last seen
+            if (e.key != Key.DirectionDown || similar.isEmpty()) return@onPreviewKeyEvent false
+            if (e.type == KeyEventType.KeyDown) { if (runCatching { tile.requestFocus() }.isFailure) runCatching { rail.requestFocus() } }
+            true
+        }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.focusRequester(first)) { com.borealis.tv.ui.common.MediaAction(if (resumeMs > 5_000) "Reprendre à ${formatTime(resumeMs)}" else "Lecture", com.borealis.tv.ui.common.ActionIcon.Play, primary = true, progress = if (resumeMs > 5_000 && resumeFraction > 0f) resumeFraction else null) { play(resumeMs) } }
+            if (resumeMs > 5_000) com.borealis.tv.ui.common.MediaAction("Depuis le début", com.borealis.tv.ui.common.ActionIcon.Restart, primary = false) { play(0) }
+            com.borealis.tv.ui.common.MediaAction(
+                if (favorite) "Dans mes favoris" else "Favoris", if (favorite) com.borealis.tv.ui.common.ActionIcon.HeartFilled else com.borealis.tv.ui.common.ActionIcon.Heart, primary = false,
+            ) { scope.launch { favorite = withContext(Dispatchers.IO) { services.user.toggleFavorite(accountId, Kind.MOVIE, movieId) }; favs?.refresh(Kind.MOVIE) } }
+            com.borealis.tv.ui.common.MediaAction("Infos", com.borealis.tv.ui.common.ActionIcon.Info, primary = false) { panel = Panel.Info }
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        if (similar.isNotEmpty()) SimilarRail(similar, m.poster, movieId, first, rail, tile, onOpenOther)
+    }
+}
+
+private val soft = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.8f), androidx.compose.ui.geometry.Offset(0f, 1.5f), 8f)
+
+/** The title's own picture behind the page (the cinema look paints it there; the other looks get it on the right). */
+@Composable
+private fun PageArt(id: Int, poster: String?) {
+    val ambient = com.borealis.tv.ui.theme.LocalAmbient.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val cinema = com.borealis.tv.ui.theme.LocalSkin.current == com.borealis.tv.ui.theme.SKIN_CINEMA
+    LaunchedEffect(poster) { ambient.image = poster; ambient.tint = com.borealis.tv.ui.theme.dominantColor(context, poster, id) }
+    if (!cinema && poster != null) Box(Modifier.fillMaxSize()) {
+        coil.compose.AsyncImage(
+            model = poster, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 28.dp).width(200.dp).height(300.dp).clip(RoundedCornerShape(16.dp)),
+        )
+    }
+}
+
+@Composable
+private fun PageTitle(title: String) {
+    val t = LocalTheme.current
+    BasicText(
+        title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        style = tvStyle(color = t.text, fontSize = if (title.length > 30) 24.sp else 32.sp, fontWeight = FontWeight.Bold).copy(shadow = soft), modifier = Modifier.width(560.dp),
+    )
+}
+
+/** The note in gold, then what else is known, each in its own quiet chip. */
+@Composable
+private fun Facts(rating: Float?, values: List<String>) {
+    val t = LocalTheme.current
+    Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (rating != null && rating > 0.05f) BasicText("★ %.1f".format(java.util.Locale.FRANCE, rating), style = tvStyle(color = Color(0xFFF1D9A0), fontSize = 12.sp, fontWeight = FontWeight.Bold).copy(shadow = soft))
+        values.forEach { v ->
+            BasicText(v, maxLines = 1, style = tvStyle(color = t.text, fontSize = 9.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color.White.copy(alpha = 0.11f)).padding(horizontal = 9.dp, vertical = 3.dp))
+        }
+    }
+}
+
+/** Titles of the same kind along the foot of a film page. Up goes back to Lecture. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun SimilarRail(items: List<Poster>, ownPoster: String?, ownId: Int, up: FocusRequester, rail: FocusRequester, tile: FocusRequester, onOpen: (Int) -> Unit) {
+    val t = LocalTheme.current
+    val ambient = com.borealis.tv.ui.theme.LocalAmbient.current
+    var here by remember { mutableStateOf(0) }
+    val row = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(items) { here = 0; row.scrollToItem(0) } // a list that arrives or changes starts at its first title
+    Column(Modifier.onFocusChanged { if (!it.hasFocus) ambient.image = ownPoster }) {
+        BasicText("Titres similaires", style = tvStyle(color = t.textDim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 8.dp))
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.borealis.tv.ui.shell.wholeItemSteps(12.dp, 8.dp, 1)) {
+            LazyRow(
+                state = row,
+                modifier = Modifier.offset(x = (-12).dp).testTag("similar_rail").focusRequester(rail).onPreviewKeyEvent { e ->
+                    when {
+                        e.key == Key.DirectionUp -> { if (e.type == KeyEventType.KeyDown) runCatching { up.requestFocus() }; true }
+                        e.key == Key.DirectionDown -> true
+                        e.key == Key.DirectionLeft && here == 0 -> true
+                        e.key == Key.DirectionRight && here >= items.lastIndex -> true
+                        else -> false
+                    }
+                },
+                horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 10.dp, bottom = 16.dp),
+            ) {
+                itemsIndexed(items, key = { _, p -> p.id }) { i, p ->
+                    PosterCard(p, (if (i == here) Modifier.focusRequester(tile) else Modifier).onFocusChanged { if (it.hasFocus) here = i }, width = 84.dp, showTitle = false) { onOpen(p.id) }
+                }
             }
         }
     }
 }
 
-private class SeriesInfo(val title: String, val poster: String?, val plot: String?)
+private class SeriesInfo(val title: String, val poster: String?, val plot: String?, val genre: String?)
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SeriesDetail(accountId: Long, seriesId: Int, services: VodServices, onPlay: (PlayRequest) -> Unit, onOpenOther: (Int) -> Unit = {}) {
     val t = LocalTheme.current
@@ -158,7 +235,7 @@ fun SeriesDetail(accountId: Long, seriesId: Int, services: VodServices, onPlay: 
     val scope = rememberCoroutineScope()
     var retry by remember { mutableStateOf(0) }
     val info by produceState<SeriesInfo?>(null, seriesId) {
-        value = withContext(Dispatchers.IO) { services.catalog.seriesById(accountId, seriesId)?.let { SeriesInfo(it.name, it.poster, it.plot) } }
+        value = withContext(Dispatchers.IO) { services.catalog.seriesById(accountId, seriesId)?.let { SeriesInfo(it.name, it.poster, it.plot, it.genre) } }
     }
     // null = loading, empty = none, failure = error text
     val episodes by produceState<Result<List<Episode>>?>(null, seriesId, retry) {
@@ -231,47 +308,108 @@ fun SeriesDetail(accountId: Long, seriesId: Int, services: VodServices, onPlay: 
         if (r != null) onPlay(r)
     }
 
-    Row(Modifier.fillMaxSize().padding(start = 36.dp, top = 36.dp, end = 36.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-        Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            PosterCard(Poster(seriesId, s.title, s.poster))
+    PageArt(seriesId, s.poster)
+    val play1 = remember { FocusRequester() }
+    // the kind: from the playlist, else from the provider's sheet of this series
+    val genre by produceState<String?>(null, seriesId, info?.genre, info?.title) {
+        val listed = info?.genre?.takeIf { it.isNotBlank() }
+        value = listed ?: if (info == null) null else withContext(Dispatchers.IO) {
+            val a = services.user.account(accountId); val pass = services.password(accountId)
+            if (a == null || pass == null) null else services.client.seriesMeta(a, pass, seriesId)?.genre?.takeIf { it.isNotBlank() }
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            BasicText(s.title, style = tvStyle(color = t.text, fontSize = 24.sp, fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            BasicText(s.plot ?: "", style = tvStyle(color = t.textDim, fontSize = 12.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                com.borealis.tv.ui.common.MediaAction(
-                    if (favorite) "Dans mes favoris" else "Favoris", if (favorite) com.borealis.tv.ui.common.ActionIcon.HeartFilled else com.borealis.tv.ui.common.ActionIcon.Heart, primary = false,
-                ) { scope.launch { favorite = withContext(Dispatchers.IO) { services.user.toggleFavorite(accountId, Kind.SERIES, seriesId) }; favs?.refresh(Kind.SERIES) } }
-                com.borealis.tv.ui.common.MediaAction("Infos", com.borealis.tv.ui.common.ActionIcon.Info, primary = false) { panel = Panel.Info }
-                if (similarSeries.isNotEmpty()) com.borealis.tv.ui.common.MediaAction("Similaires", com.borealis.tv.ui.common.ActionIcon.Similar, primary = false) { panel = Panel.Similar }
+    }
+    val tabs = androidx.compose.foundation.lazy.rememberLazyListState()
+    val episodeTile = remember { FocusRequester() }
+    var here by remember(shownSeason) { mutableStateOf(-1) }
+    // the open season's tab may have scrolled away: it is brought back before the remote is sent to it
+    fun toSeason() {
+        scope.launch {
+            val at = seasons.indexOf(shownSeason).coerceAtLeast(0)
+            if (tabs.layoutInfo.visibleItemsInfo.none { it.index == at }) { tabs.scrollToItem(at); androidx.compose.runtime.withFrameNanos {} }
+            runCatching { seasonChip.requestFocus() }
+        }
+    }
+    fun toEpisodes() {
+        scope.launch {
+            val wanted = here.takeIf { it >= 0 } ?: shown.indexOfFirst { it.id == targetId }.coerceAtLeast(0)
+            here = wanted
+            if (list.layoutInfo.visibleItemsInfo.none { it.index == wanted }) list.scrollToItem(wanted)
+            androidx.compose.runtime.withFrameNanos {}
+            runCatching { episodeTile.requestFocus() }
+        }
+    }
+    Column(Modifier.fillMaxSize().testTag("series_page").padding(start = 28.dp, top = 16.dp)) {
+        PageTitle(com.borealis.tv.ui.home.displayTitle(s.title))
+        Facts(null, listOfNotNull(
+            com.borealis.tv.ui.home.releaseYear(s.title).takeIf { it > 0 }?.toString(),
+            genre?.split(',', '/')?.take(2)?.joinToString(", ") { it.trim() }?.takeIf { it.isNotBlank() },
+            seasons.size.takeIf { it > 0 }?.let { if (it == 1) "1 saison" else "$it saisons" },
+            eps.size.takeIf { it > 0 }?.let { if (it == 1) "1 épisode" else "$it épisodes" },
+        ))
+        BasicText(s.plot ?: "", style = tvStyle(color = t.text.copy(alpha = 0.86f), fontSize = 11.sp).copy(lineHeight = 17.sp, shadow = soft), maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp).width(520.dp))
+        // Down from any of these lands on the season tabs, never past them
+        Row(Modifier.padding(top = 14.dp).onPreviewKeyEvent { e ->
+            if (e.key != Key.DirectionDown || seasons.isEmpty()) return@onPreviewKeyEvent false
+            if (e.type == KeyEventType.KeyDown) toSeason()
+            true
+        }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // the episode to watch next, without looking for it in the list
+            val next = eps.firstOrNull { it.id == openId } ?: eps.firstOrNull()
+            if (next != null) Box(Modifier.focusRequester(play1)) {
+                val started = progress[next.id]?.let { !it.watched && it.positionMs > 5_000 } == true
+                com.borealis.tv.ui.common.MediaAction("${if (started) "Reprendre" else "Lecture"}  S${next.season} É${next.number}", com.borealis.tv.ui.common.ActionIcon.Play, primary = true) { play(next) }
             }
-            when {
-                episodes == null -> BasicText("Chargement des épisodes…", style = tvStyle(color = t.textDim, fontSize = 12.sp))
-                episodes!!.isFailure -> {
-                    BasicText("Impossible de charger les épisodes", style = tvStyle(color = Color(0xFFFF7A7A), fontSize = 12.sp))
-                    Box(Modifier.width(260.dp)) { Button("Réessayer", primary = true) { retry++ } }
-                }
-                eps.isEmpty() -> BasicText("Aucun épisode", style = tvStyle(color = t.textDim, fontSize = 12.sp))
-                else -> {
-                    LazyRow(Modifier.focusProperties { onEnter = { seasonChip.requestFocus() } }.focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 14.dp)) {
-                        items(seasons, key = { it }) { n ->
-                            val shape = RoundedCornerShape(20.dp)
-                            BasicText(
-                                "Saison $n",
-                                style = tvStyle(color = if (n == shownSeason) t.onFill else t.text, fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                                modifier = (if (n == shownSeason) Modifier.focusRequester(seasonChip) else Modifier).focusHighlight(shape, 1.05f).then(if (n == shownSeason) Modifier.clip(shape).background(t.fill) else Modifier.glass(shape))
-                                    .clickable { season = n }.padding(horizontal = 12.dp, vertical = 4.dp),
-                            )
+            com.borealis.tv.ui.common.MediaAction(
+                if (favorite) "Dans mes favoris" else "Favoris", if (favorite) com.borealis.tv.ui.common.ActionIcon.HeartFilled else com.borealis.tv.ui.common.ActionIcon.Heart, primary = false,
+            ) { scope.launch { favorite = withContext(Dispatchers.IO) { services.user.toggleFavorite(accountId, Kind.SERIES, seriesId) }; favs?.refresh(Kind.SERIES) } }
+            com.borealis.tv.ui.common.MediaAction("Infos", com.borealis.tv.ui.common.ActionIcon.Info, primary = false) { panel = Panel.Info }
+            if (similarSeries.isNotEmpty()) com.borealis.tv.ui.common.MediaAction("Similaires", com.borealis.tv.ui.common.ActionIcon.Similar, primary = false) { panel = Panel.Similar }
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        when {
+            episodes == null -> BasicText("Chargement des épisodes…", style = tvStyle(color = t.textDim, fontSize = 11.sp), modifier = Modifier.padding(bottom = 40.dp))
+            episodes!!.isFailure -> Column(Modifier.padding(bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                BasicText("Impossible de charger les épisodes", style = tvStyle(color = Color(0xFFFF7A7A), fontSize = 11.sp))
+                Box(Modifier.width(260.dp)) { Button("Réessayer", primary = true) { retry++ } }
+            }
+            eps.isEmpty() -> BasicText("Aucun épisode", style = tvStyle(color = t.textDim, fontSize = 11.sp), modifier = Modifier.padding(bottom = 40.dp))
+            else -> {
+                LazyRow(
+                    state = tabs, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
+                    modifier = Modifier.onPreviewKeyEvent { e ->
+                        if (e.key != Key.DirectionDown) return@onPreviewKeyEvent false
+                        if (e.type == KeyEventType.KeyDown) toEpisodes()
+                        true
+                    },
+                ) {
+                    items(seasons, key = { it }) { n ->
+                        val on = n == shownSeason
+                        val shape = RoundedCornerShape(8.dp)
+                        // a season tab: the open one carries a gold rule under its name
+                        Column(
+                            (if (on) Modifier.focusRequester(seasonChip) else Modifier).focusHighlight(shape, 1.05f).clip(shape).clickable { season = n }.padding(horizontal = 10.dp, vertical = 5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            BasicText("Saison $n", style = tvStyle(color = if (on) t.text else t.textDim, fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal))
+                            Box(Modifier.width(34.dp).height(2.dp).clip(RoundedCornerShape(2.dp)).background(if (on) t.accent else Color.Transparent))
                         }
                     }
-                    var first by remember { mutableStateOf(false) } // the remote is on the first episode: Up goes to the seasons
-                    LazyColumn(Modifier.fillMaxSize().testTag("episodes").fadeEdges().onPreviewKeyEvent { e ->
-                        if (e.key == Key.DirectionLeft || e.key == Key.DirectionRight) true
-                        else if (e.key == Key.DirectionUp && first) { if (e.type == KeyEventType.KeyDown) runCatching { seasonChip.requestFocus() }; true }
-                        else false
-                    }, state = list, verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 40.dp, top = 6.dp)) {
-                        items(shown, key = { it.id }) { e ->
-                            EpisodeRow(e, progress[e.id], (if (e.id == targetId) Modifier.focusRequester(target) else Modifier).onFocusChanged { if (it.hasFocus) first = e.id == shown.first().id }) { play(e) }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides com.borealis.tv.ui.shell.wholeItemSteps(12.dp, 8.dp, 1)) {
+                    LazyRow(
+                        Modifier.fillMaxWidth().testTag("episodes").onPreviewKeyEvent { e ->
+                            when {
+                                e.key == Key.DirectionUp -> { if (e.type == KeyEventType.KeyDown) toSeason(); true }
+                                e.key == Key.DirectionDown -> true
+                                e.key == Key.DirectionLeft && here <= 0 -> true
+                                e.key == Key.DirectionRight && here >= shown.lastIndex -> true
+                                else -> false
+                            }
+                        },
+                        state = list, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(start = 12.dp, end = 28.dp, top = 8.dp, bottom = 22.dp),
+                    ) {
+                        itemsIndexed(shown, key = { _, e -> e.id }) { i, e ->
+                            EpisodeCard(e, progress[e.id], (if (e.id == targetId) Modifier.focusRequester(target) else Modifier).then(if (i == (here.takeIf { it >= 0 } ?: shown.indexOfFirst { it.id == targetId }.coerceAtLeast(0))) Modifier.focusRequester(episodeTile) else Modifier).onFocusChanged { if (it.hasFocus) here = i }) { play(e) }
                         }
                     }
                 }
@@ -280,27 +418,24 @@ fun SeriesDetail(accountId: Long, seriesId: Int, services: VodServices, onPlay: 
     }
 }
 
-/** One episode: a check once watched, a bar and the position while in progress. */
+/** One episode as a card: its number, its name, how far it was watched. */
 @Composable
-private fun EpisodeRow(e: Episode, resume: Resume?, modifier: Modifier, onClick: () -> Unit) {
+private fun EpisodeCard(e: Episode, resume: Resume?, modifier: Modifier, onClick: () -> Unit) {
     val t = LocalTheme.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     val done = resume?.watched == true
-    Column(modifier.fillMaxWidth().focusHighlight(shape, 1.02f).glass(shape).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BasicText(if (done) "✓" else "${e.number}", style = tvStyle(color = t.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold), modifier = Modifier.width(26.dp))
-            BasicText(e.title, style = tvStyle(color = if (done) t.textDim else t.text, fontSize = 9.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (resume != null) {
-                BasicText(
-                    if (done) "Vu" else "En cours · ${formatTime(resume.positionMs)}",
-                    style = tvStyle(color = if (done) t.textDim else t.accent, fontSize = 8.sp, fontWeight = FontWeight.SemiBold),
-                )
-            }
+    Column(
+        modifier.width(184.dp).height(100.dp).focusHighlight(shape, 1.04f).glass(shape).clip(shape).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            BasicText("Épisode ${e.number}", style = tvStyle(color = t.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold))
+            if (done) BasicText("✓ Vu", style = tvStyle(color = t.textDim, fontSize = 8.sp, fontWeight = FontWeight.SemiBold))
+            else if (resume != null) BasicText(formatTime(resume.positionMs), style = tvStyle(color = t.accent, fontSize = 8.sp, fontWeight = FontWeight.SemiBold))
         }
-        if (resume != null && !done) {
-            Box(Modifier.padding(top = 4.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.15f))) {
-                Box(Modifier.fillMaxWidth(resume.fraction.coerceAtLeast(0.02f)).height(3.dp).background(t.accent))
-            }
+        BasicText(e.title, style = tvStyle(color = if (done) t.textDim else t.text, fontSize = 10.sp, fontWeight = FontWeight.SemiBold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = if (resume != null) 0.16f else 0.06f))) {
+            if (resume != null) Box(Modifier.fillMaxWidth(if (done) 1f else resume.fraction.coerceAtLeast(0.02f)).height(3.dp).background(if (done) t.textDim else t.accent))
         }
     }
 }

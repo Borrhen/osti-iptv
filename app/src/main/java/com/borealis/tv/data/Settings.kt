@@ -26,6 +26,12 @@ class Settings(private val app: Context) {
     private val _tiles = MutableStateFlow("wide")
     /** How the row of posters of the start screen is composed: "wide" (the chosen one opens into a card), "arc" (a curved row) or "plain". */
     val tileStyle: StateFlow<String> = _tiles
+    private val _live = MutableStateFlow("stage")
+    val liveStyle: StateFlow<String> = _live
+    fun setLiveStyle(id: String) {
+        _live.value = id
+        prefs?.edit()?.putString("direct", id)?.apply()
+    }
     private val _menu = MutableStateFlow("top")
     /** Where the menu of the cinema look sits: "top" or "side". */
     val menuStyle: StateFlow<String> = _menu
@@ -47,7 +53,10 @@ class Settings(private val app: Context) {
             _skin.value = "cinema"; _theme.value = "or"; _font.value = "moderne"; _home.value = "projection"
             p.edit().putString("skin", "cinema").putString("theme", "or").putString("font", "moderne").putString("home", "projection").putBoolean("skin_v4", true).apply()
         }
-        _tiles.value = p.getString("tiles", "wide") ?: "wide"
+        // the Netflix row was asked for: chosen once, the other rows stay a choice in Réglages
+        if (!p.getBoolean("rank_row", false)) p.edit().putString("tiles", "netflix").putBoolean("rank_row", true).apply()
+        _tiles.value = p.getString("tiles", "netflix") ?: "netflix"
+        _live.value = p.getString("direct", "stage") ?: "stage"
         _menu.value = p.getString("menu", "top") ?: "top"
         _refresh.value = p.getString("refresh", "weekly") ?: "weekly"
         _active.value = p.getLong("active", -1L).takeIf { it >= 0 }

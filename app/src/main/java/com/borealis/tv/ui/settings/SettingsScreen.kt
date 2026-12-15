@@ -66,6 +66,7 @@ fun SettingsScreen(accountId: Long, c: AppContainer, onAddList: () -> Unit) {
     val skin by c.settings.skin.collectAsState()
     val menuStyle by c.settings.menuStyle.collectAsState()
     val tileStyle by c.settings.tileStyle.collectAsState()
+    val liveStyle by c.settings.liveStyle.collectAsState()
     var showAccount by remember { mutableStateOf(false) }
     if (showAccount) { AccountScreen(accountId, c) { showAccount = false }; return }
     var showSubsPhone by remember { mutableStateOf(false) }
@@ -122,7 +123,9 @@ fun SettingsScreen(accountId: Long, c: AppContainer, onAddList: () -> Unit) {
         item { Section("Style d'interface") }
         item { Choices(listOf("cinema" to "Projection", "editorial" to "Éditorial", "glass" to "Classique (verre)"), skin) { c.settings.setSkin(it) } }
         item { Section("Style des tuiles de l'accueil") }
-        item { Choices(listOf("wide" to "B · Affiche agrandie", "arc" to "A · Arc de projection", "plain" to "Classique"), tileStyle) { c.settings.setTileStyle(it) } }
+        item { Choices(listOf("wide" to "B · Affiche agrandie", "expand" to "1 · Cartes qui s'ouvrent", "elastic" to "2 · Galerie élastique", "hand" to "6 · Éventail", "netflix" to "7 · Top Netflix", "arc" to "A · Arc de projection", "plain" to "Classique"), tileStyle) { c.settings.setTileStyle(it) } }
+        item { Section("Style de la TV en direct") }
+        item { Choices(listOf("stage" to "Scène", "classic" to "Liste (ancien)", "banner" to "Bandeau de catégories"), liveStyle) { c.settings.setLiveStyle(it) } }
         item { Section("Menu (style Projection)") }
         item { Choices(listOf("top" to "En haut", "side" to "Latéral"), menuStyle) { c.settings.setMenuStyle(it) } }
         item { Section("Écran d'accueil") }
@@ -189,9 +192,11 @@ private fun Row2(title: String, subtitle: String, indent: Boolean = false, onCli
 }
 
 /** A few answers side by side, the current one filled. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun Choices(options: List<Pair<String, String>>, current: String, onPick: (String) -> Unit) {
-    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(vertical = 8.dp, horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    // long lists wrap onto a second line: nothing is cut at the edge of the screen
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         options.forEach { (id, label) ->
             com.borealis.tv.ui.common.Pill(label, Modifier.testTag("choice_$id"), selected = id == current) { onPick(id) }
         }

@@ -336,7 +336,7 @@ private fun PosterGrid(
     }
     LazyVerticalGrid(
         GridCells.Adaptive(minSize = 150.dp), Modifier.fillMaxSize().testTag("vod_grid").fadeEdges(), state = state,
-        contentPadding = PaddingValues(top = 16.dp, bottom = 40.dp, end = 28.dp, start = 4.dp),
+        contentPadding = PaddingValues(top = 16.dp, bottom = 40.dp, end = 28.dp, start = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         itemsIndexed(items, key = { _, p -> p.id }) { gi, p ->
@@ -378,8 +378,10 @@ private fun PosterRow(
     val tiles = remember { HashMap<Int, FocusRequester>() }
     var column by remember { mutableStateOf(0) }
     androidx.compose.runtime.DisposableEffect(rowIndex) {
-        nav?.focusers?.put(rowIndex) { c -> scope.launch { var waited = 0; while (!loaded && waited++ < 60) kotlinx.coroutines.delay(16); val i = c.coerceIn(0, (items.size - 1).coerceAtLeast(0)); val req = tiles.getOrPut(i) { FocusRequester() }; if (runCatching { req.requestFocus() }.isFailure) { list.scrollToItem(i); kotlinx.coroutines.delay(30); runCatching { req.requestFocus() } } } }
-        onDispose { nav?.focusers?.remove(rowIndex) }
+        val place: (Int) -> Unit = { c -> scope.launch { var waited = 0; while (!loaded && waited++ < 60) kotlinx.coroutines.delay(16); val i = c.coerceIn(0, (items.size - 1).coerceAtLeast(0)); val req = tiles.getOrPut(i) { FocusRequester() }; if (runCatching { req.requestFocus() }.isFailure) { list.scrollToItem(i); kotlinx.coroutines.delay(30); runCatching { req.requestFocus() } } } }
+        nav?.focusers?.put(rowIndex, place)
+        // only its own entry: when a shelf appears above, the one below has already taken this place
+        onDispose { if (nav?.focusers?.get(rowIndex) === place) nav.focusers.remove(rowIndex) }
     }
 
     LaunchedEffect(categoryId) {
@@ -445,8 +447,10 @@ private fun StaticRow(
     var column by remember { mutableStateOf(0) }
     val favs = com.borealis.tv.ui.common.LocalFavs.current
     androidx.compose.runtime.DisposableEffect(rowIndex, list) {
-        nav?.focusers?.put(rowIndex) { c -> scope.launch { val i = c.coerceIn(0, list.size - 1); val req = tiles.getOrPut(i) { FocusRequester() }; if (runCatching { req.requestFocus() }.isFailure) { listState.scrollToItem(i); kotlinx.coroutines.delay(30); runCatching { req.requestFocus() } } } }
-        onDispose { nav?.focusers?.remove(rowIndex) }
+        val place: (Int) -> Unit = { c -> scope.launch { val i = c.coerceIn(0, list.size - 1); val req = tiles.getOrPut(i) { FocusRequester() }; if (runCatching { req.requestFocus() }.isFailure) { listState.scrollToItem(i); kotlinx.coroutines.delay(30); runCatching { req.requestFocus() } } } }
+        nav?.focusers?.put(rowIndex, place)
+        // only its own entry: when a shelf appears above, the one below has already taken this place
+        onDispose { if (nav?.focusers?.get(rowIndex) === place) nav.focusers.remove(rowIndex) }
     }
     LaunchedEffect(focusId, list) {
         if (focusId == null) return@LaunchedEffect

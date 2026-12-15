@@ -28,7 +28,7 @@ fun pickBands(categories: List<Category>): List<Band> {
 }
 
 /** One poster of the start screen. */
-class Card(val id: Int, val title: String, val image: String, val band: String, val series: Boolean = false, val rating: Float? = null)
+class Card(val id: Int, val title: String, val image: String, val band: String, val series: Boolean = false, val rating: Float? = null, val year: Int = 0, val genre: String? = null)
 
 /**
  * A different selection at every start: [perBand] titles drawn at random among each band's recent ones, then the bands
@@ -86,7 +86,7 @@ private fun tagOf(title: String): Pair<String, Int>? {
     val t = title.substring(start)
     val end = TAG_END.find(t) ?: return null
     val tag = t.substring(0, end.range.first)
-    return if (tag.length <= 12) tag to start + end.range.last + 1 else null
+    return if (tag.length <= 12 && '(' !in tag) tag to start + end.range.last + 1 else null
 }
 
 /**
@@ -101,12 +101,20 @@ fun versionOf(title: String, category: String, strict: Boolean = true): String? 
     val said = if (own != null && ofTag(own) != null) {
         if (ofTag(own) == false) return null
         own.split(SPLIT).firstNotNullOfOrNull(::family)
-    } else category.split(SPLIT).firstNotNullOfOrNull { family(it) ?: if (it in OTHER_CODES) "X" else null }
+    } else spokenAfter(title) ?: category.split(SPLIT).firstNotNullOfOrNull { family(it) ?: if (it in OTHER_CODES) "X" else null }
         ?: if (FRENCH.containsMatchIn(category)) "FR" else if (ENGLISH.containsMatchIn(category)) "EN" else if (OTHER_WORDS.containsMatchIn(category)) "X" else null
     return if (said == null) "?".takeIf { !strict } else said.takeIf { it == "FR" || it == "EN" }
 }
 
-private val TAIL = Regex("""(\s*\((?:(?:19|20)\d\d|[A-Z]{2,3})\))+\s*$""")
+// what some playlists write after the name: year, country or language, picture quality
+private val TAIL = Regex("""(\s*(\((?:(?:19|20)\d\d|[A-Z]{2,3}|MULTI|VOSTFR)\)|\[[A-Z0-9 -]{2,10}]|(?<=(?:\)|FHD|UHD|HD|SD|4K|HDR|HEVC|MULTI|VOSTFR) )(?:19|20)\d\d\b|\b(?:FHD|UHD|HD|SD|4K|HDR|HEVC|MULTI|VOSTFR)\b))+\s*$""")
+
+/** The language written after the name, "(FR)" or "VOSTFR": only French and English say something there. */
+private fun spokenAfter(title: String): String? {
+    val tail = TAIL.find(title)?.value ?: return null
+    if ("MULTI" in tail) return "FR" // several sound tracks, French among them
+    return tail.split(SPLIT).firstNotNullOfOrNull { family(it)?.takeIf { f -> f == "FR" || f == "EN" && it != "US" && it != "UK" } }
+}
 
 /** The name alone, for the large title: without the provider's tag in front, the year and the country behind. */
 fun displayTitle(title: String): String {
@@ -117,8 +125,12 @@ fun displayTitle(title: String): String {
 
 private val YEAR = Regex("""\((19|20)\d\d\)""")
 
-/** The year the provider writes after the title, "(2026)"; 0 when it gives none. */
-fun releaseYear(title: String): Int = YEAR.findAll(title).lastOrNull()?.value?.trim('(', ')')?.toInt() ?: 0
+// …or bare at the very end, after a quality or language tag: "(MULTI) FHD 2025" (never "Blade Runner 2049")
+private val BARE_YEAR = Regex("""(?:\)|\b(?:FHD|UHD|HD|SD|4K|HDR|HEVC|MULTI|VOSTFR))\s+((?:19|20)\d\d)\s*$""")
+
+/** The year the provider writes after the title; 0 when it gives none. */
+fun releaseYear(title: String): Int = YEAR.findAll(title).lastOrNull()?.value?.trim('(', ')')?.toInt()
+    ?: BARE_YEAR.find(title)?.groupValues?.get(1)?.toInt() ?: 0
 
 fun trendyCategories(categories: List<Category>): List<String> =
     categories.filter { TRENDY.containsMatchIn(it.name) && !ADULT.containsMatchIn(it.name) }.map { it.id }

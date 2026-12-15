@@ -99,7 +99,7 @@ class CatalogRepository(
         w.beginTransaction()
         try {
             val a = arrayOf(accountId.toString())
-            listOf("category", "channel", "movie", "series").forEach { w.delete(it, "account_id=?", a) }
+            listOf("category", "channel", "movie", "series", "release", "tmdb").forEach { w.delete(it, "account_id=?", a) }
             val acc = accountId
 
             insertCategories(w, acc, Kind.LIVE, files.getValue("get_live_categories"))
@@ -120,6 +120,8 @@ class CatalogRepository(
                         st.clearBindings(); st.bindLong(1, acc); st.bindLong(2, m.streamId.toLong()); st.bindString(3, m.name)
                         m.poster?.let { st.bindString(4, it) }; st.bindString(5, m.categoryId)
                         m.rating?.let { st.bindDouble(6, it.toDouble()) }; st.bindString(7, m.ext); st.executeInsert(); counts[1]++
+                        m.year?.let { released(w, acc, 0, m.streamId, it) }
+                        m.tmdb?.let { numbered(w, acc, 0, m.streamId, it) }
                     }
                 }
             }
@@ -130,6 +132,8 @@ class CatalogRepository(
                         s.poster?.let { st.bindString(4, it) }; st.bindString(5, s.categoryId)
                         s.plot?.let { st.bindString(6, it) }; s.genre?.let { st.bindString(7, it) }
                         s.rating?.let { st.bindDouble(8, it.toDouble()) }; st.executeInsert(); counts[2]++
+                        s.year?.let { released(w, acc, 1, s.seriesId, it) }
+                        s.tmdb?.let { numbered(w, acc, 1, s.seriesId, it) }
                     }
                 }
             }
@@ -140,6 +144,14 @@ class CatalogRepository(
             w.endTransaction()
         }
         return counts
+    }
+
+    private fun released(w: SQLiteDatabase, acc: Long, series: Int, id: Int, year: Int) {
+        w.execSQL("INSERT OR REPLACE INTO release(account_id,series,id,year) VALUES(?,?,?,?)", arrayOf<Any>(acc, series, id, year))
+    }
+
+    private fun numbered(w: SQLiteDatabase, acc: Long, series: Int, id: Int, tmdb: String) {
+        w.execSQL("INSERT OR REPLACE INTO tmdb(account_id,series,id,tmdb) VALUES(?,?,?,?)", arrayOf<Any>(acc, series, id, tmdb))
     }
 
     private fun reader(f: File) = JsonReader(f.bufferedReader(Charsets.UTF_8))
@@ -312,19 +324,39 @@ class CatalogRepository(
         ).use { q -> buildList { while (size < limit && q.moveToNext()) if (accept(q.getString(1), q.getString(3))) add(Triple(q.getInt(0), q.getString(1), q.getString(2))) } }
     }
 
-    /** Every film (or series) with a poster, newest added first: id, name, poster, category, note, genre (series only). */
-    fun chartRows(accountId: Long, series: Boolean, years: List<Int>, row: (Int, String, String, String, Float?, String?) -> Unit) {
-        // the year is written in the name: filtering here reads a few thousand lines instead of the whole playlist
-        val dated = years.joinToString(" OR ") { "name LIKE '%($it)%'" }
-        val sql = if (series) "SELECT series_id,name,poster,category_id,rating,genre FROM series WHERE account_id=? AND poster LIKE 'http%' AND ($dated) ORDER BY series_id DESC"
-        else "SELECT stream_id,name,poster,category_id,rating,NULL FROM movie WHERE account_id=? AND poster LIKE 'http%' AND ($dated) ORDER BY stream_id DESC"
+    /**
+     * The well noted films (or series) with a poster: id, name, poster, category, note, genre (series only), the list's
+     * year, TMDB number. The database does the sorting out: of a very large playlist only a few hundred lines are read.
+     * [year], when given, must be written in the name.
+     */
+    fun chartRows(accountId: Long, series: Boolean, minNote: Float, year: Int?, row: (Int, String, String, String, Float, String?, Int, String?) -> Unit) {
+        val kind = if (series) 1 else 0
+        val key = if (series) "series_id" else "stream_id"
+        val genre = if (series) "c.genre" else "NULL"
+        val dated = if (year == null) "" else " AND c.name LIKE '%$year%'"
+        val sql = "SELECT c.$key,c.name,c.poster,c.category_id,c.rating,$genre,r.year,t.tmdb FROM ${if (series) "series" else "movie"} c " +
+            "LEFT JOIN release r ON r.account_id=c.account_id AND r.series=$kind AND r.id=c.$key " +
+            "LEFT JOIN tmdb t ON t.account_id=c.account_id AND t.series=$kind AND t.id=c.$key " +
+            "WHERE c.account_id=? AND c.rating>=$minNote AND c.rating<10 AND c.poster LIKE 'http%'$dated"
         db.readableDatabase.rawQuery(sql, arrayOf(accountId.toString())).use { q ->
-            while (q.moveToNext()) row(q.getInt(0), q.getString(1), q.getString(2), q.getString(3), if (q.isNull(4)) null else q.getFloat(4), q.getString(5))
+            while (q.moveToNext()) row(q.getInt(0), q.getString(1), q.getString(2), q.getString(3), q.getFloat(4), q.getString(5), if (q.isNull(6)) 0 else q.getInt(6), q.getString(7))
         }
     }
 
     /** A folder for what can be fetched again. */
     fun cacheFolder(): File = cacheDir()
+
+    /** True once, for a playlist read before the years were kept: it is worth reading again. */
+    fun needsYears(accountId: Long): Boolean {
+        val mark = File(cacheDir(), "numbers-$accountId") // read again once for the film numbers
+        if (mark.exists()) return false
+        val has = db.readableDatabase.rawQuery("SELECT 1 FROM tmdb WHERE account_id=? LIMIT 1", arrayOf(accountId.toString())).use { it.moveToFirst() }
+        runCatching { mark.createNewFile() }
+        return !has
+    }
+
+    /** When this playlist was last read: what was worked out from an earlier reading is out of date. */
+    fun refreshedAt(accountId: Long): Long = user.lastRefresh(accountId)
 
     fun searchMovies(accountId: Long, q: String, limit: Int): List<Movie> = db.readableDatabase.rawQuery(
         "SELECT stream_id,name,poster,category_id,rating,ext FROM movie WHERE account_id=? AND name LIKE ? ESCAPE '\\' ORDER BY CASE WHEN name LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, name LIMIT ?",

@@ -9,8 +9,8 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
-/** How much a title was watched on Netflix: [recent] favours the last weeks, [total] counts them all. */
-class Watched(val recent: Double, val total: Double)
+/** How much a title was watched on Netflix: [recent] is this month's lists only, [total] counts every week. */
+class Watched(val recent: Double, val total: Double, /** Year the title first entered the chart. */ val since: Int = 0)
 
 /**
  * Netflix's own public weekly Top 10 (worldwide views), the only measure of what people really watch that needs no account.
@@ -19,7 +19,6 @@ class Watched(val recent: Double, val total: Double)
 object NetflixTop {
     private const val ADDRESS = "https://www.netflix.com/tudum/top10/data/all-weeks-global.tsv"
     private const val DAY = 24 * 60 * 60 * 1000L
-    private const val HALF_LIFE_WEEKS = 6.0 // a week six weeks old counts half
 
     private val marks = Regex("\\p{Mn}+")
     private val others = Regex("[^\\p{L}\\p{N}]+")
@@ -54,10 +53,16 @@ object NetflixTop {
             all += Row(time, cells.getOrNull(category)?.startsWith("TV") == true, name, seen)
         }
         val latest = all.maxOfOrNull { it.time } ?: return Chart(emptyMap(), emptyMap())
+        val year = java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        // The month in progress: its weekly lists only. Netflix publishes a week late, so early in a month the latest
+        // published month stands until the new one appears
+        fun month(time: Long) = year.apply { timeInMillis = time }.let { it.get(java.util.Calendar.YEAR) * 12 + it.get(java.util.Calendar.MONTH) }
+        val current = month(latest)
         fun sum(series: Boolean) = all.filter { it.series == series }.groupBy { it.key }.mapValues { (_, weeks) ->
             Watched(
-                weeks.sumOf { it.views * Math.pow(0.5, (latest - it.time) / (7.0 * DAY) / HALF_LIFE_WEEKS) },
+                weeks.sumOf { if (month(it.time) == current) it.views else 0.0 },
                 weeks.sumOf { it.views },
+                year.apply { timeInMillis = weeks.minOf { it.time } }.get(java.util.Calendar.YEAR),
             )
         }
         return Chart(sum(false), sum(true))

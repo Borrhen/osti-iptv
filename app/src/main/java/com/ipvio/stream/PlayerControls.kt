@@ -176,18 +176,19 @@ fun PSeekTrack(
         val rad = CornerRadius(th / 2f)
         drawRoundRect(PT.Track, Offset(0f, top), Size(w, th), rad)
         val bw = (buffered().toFloat() / d).coerceIn(0f, 1f) * w
-        if (bw > 0f) drawRoundRect(PT.Buffered, Offset(0f, top), Size(bw, th), rad)
+        // loaded ahead: a soft band; already watched: a brighter one; the picture shows through both
+        if (bw > 0f) drawRoundRect(Color.White.copy(alpha = 0.30f), Offset(0f, top), Size(bw, th), rad)
         val frac = shown.value.coerceIn(0f, 1f)
         val pw = frac * w
-        if (pw > 0f) drawRoundRect(Accent1, Offset(0f, top), Size(pw, th), rad)
+        if (pw > 0f) drawRoundRect(Color.White.copy(alpha = 0.62f), Offset(0f, top), Size(pw, th), rad)
         for (s in segs()) {
             val x1 = (s.start.toFloat() / d).coerceIn(0f, 1f) * w
             val x2 = (s.end.toFloat() / d).coerceIn(0f, 1f) * w
-            if (x2 - x1 > 1f) drawRoundRect(Accent2.copy(alpha = 0.85f), Offset(x1, top), Size(x2 - x1, th), rad)
+            if (x2 - x1 > 1f) drawRoundRect(Color.White.copy(alpha = 0.45f), Offset(x1, top), Size(x2 - x1, th), rad)
         }
         val tr = 7f.dp.toPx() + 4f.dp.toPx() * fp
         val cx = pw.coerceIn(tr, (w - tr).coerceAtLeast(tr))
-        if (fp > 0.01f) drawCircle(Accent2, radius = tr, center = Offset(cx, cy), alpha = fp)
+        if (fp > 0.01f) drawCircle(Color.White.copy(alpha = 0.35f), radius = tr + 2f.dp.toPx(), center = Offset(cx, cy), alpha = fp)
         drawCircle(Color.White, radius = tr - 3f.dp.toPx() * fp, center = Offset(cx, cy))
     }
 }
@@ -221,7 +222,7 @@ fun PSeekBar(
     pos: () -> Long, dur: () -> Long, buffered: () -> Long, segs: () -> List<Seg>,
     scrubbing: () -> Boolean,
     onFocus: (Boolean) -> Unit,
-    onDown: () -> Unit, onSeekKey: (Int) -> Unit, onRepeat: (Int) -> Unit,
+    onDown: () -> Unit, onSeekKey: (Int) -> Unit, onRepeat: (Int) -> Unit, onOk: () -> Unit = {},
     onTouchSeek: (x: Float, width: Int) -> Unit = { _, _ -> }
 ) {
     var f by remember { mutableStateOf(false) }
@@ -238,6 +239,7 @@ fun PSeekBar(
                     Key.DirectionLeft -> { if (e.nativeKeyEvent.repeatCount > 0) onRepeat(-1) else onSeekKey(-1); true }
                     Key.DirectionRight -> { if (e.nativeKeyEvent.repeatCount > 0) onRepeat(1) else onSeekKey(1); true }
                     Key.DirectionDown -> { onDown(); true }
+                    Key.DirectionCenter, Key.Enter -> { if (e.nativeKeyEvent.repeatCount == 0) onOk(); true }
                     else -> false
                 }
             }

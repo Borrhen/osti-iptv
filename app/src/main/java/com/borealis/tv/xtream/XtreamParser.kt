@@ -10,7 +10,10 @@ import com.google.gson.stream.JsonToken
 
 class XtreamFormatException(msg: String) : Exception(msg)
 
+private const val SHORTEST_MINUTES = 5
+
 /** Tolerant, streaming parsing of Xtream answers: providers differ in types, nulls and shapes. */
+
 object XtreamParser {
 
     fun parseCategories(r: JsonReader): List<Category> {
@@ -32,10 +35,16 @@ object XtreamParser {
         sink(
             Movie(
                 id, m["name"].orBlankTo("Film $id"), m["stream_icon"].webUrl(), m["category_id"] ?: "",
-                m["rating"]?.toFloatOrNull(), m["container_extension"].orBlankTo("mp4"),
+                m["rating"]?.toFloatOrNull(), m["container_extension"].orBlankTo("mp4"), year = yearOf(m), tmdb = tmdbOf(m),
             )
         )
     }
+
+    /** "2026", "2026-03-14"…: the year of release when the list carries one. */
+    private fun yearOf(m: Map<String, String?>): Int? = (m["year"] ?: m["releaseDate"] ?: m["releasedate"] ?: m["release_date"])
+        ?.let { Regex("""(19|20)\d\d""").find(it)?.value?.toInt() }
+
+    private fun tmdbOf(m: Map<String, String?>): String? = (m["tmdb"] ?: m["tmdb_id"])?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
 
     fun parseSeries(r: JsonReader, sink: (Series) -> Unit) = eachObject(r) { m ->
         val id = m["series_id"]?.toIntOrNull() ?: return@eachObject
@@ -45,6 +54,8 @@ object XtreamParser {
                 m["plot"]?.let(::cleanText)?.takeIf { it.isNotBlank() },
                 genre = m["genre"]?.let(::cleanText)?.takeIf { it.isNotBlank() },
                 rating = m["rating"]?.toFloatOrNull() ?: m["rating_5based"]?.toFloatOrNull()?.times(2f),
+                year = yearOf(m),
+                tmdb = tmdbOf(m),
             )
         )
     }
@@ -82,11 +93,16 @@ object XtreamParser {
         r.endObject()
         m ?: return null
         val year = (m["releasedate"] ?: m["releaseDate"] ?: m["release_date"] ?: m["year"])?.let { Regex("""(19|20)\d\d""").find(it)?.value }
-        val minutes = m["duration_secs"]?.toLongOrNull()?.let { (it / 60).toInt() }
-            ?: m["duration"]?.split(":")?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 3 }?.let { it[0] * 60 + it[1] }
-            ?: m["episode_run_time"]?.toIntOrNull()
+        // providers often fill one of these wrong (minutes written as seconds): a length of a few minutes is not believed
+        val minutes = listOfNotNull(
+            m["duration_secs"]?.toLongOrNull()?.let { (it / 60).toInt() },
+            m["duration"]?.split(":")?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 3 }?.let { it[0] * 60 + it[1] },
+            m["episode_run_time"]?.toIntOrNull(),
+        ).firstOrNull { it >= SHORTEST_MINUTES }
         fun text(k: String) = m[k]?.let(::cleanText)?.takeIf { it.isNotBlank() }
-        return VodMeta(text("plot"), year, minutes?.takeIf { it > 0 }, text("genre"), text("cast") ?: text("actors"), text("director"), text("country"))
+        return VodMeta(text("plot"), year, minutes, text("genre"), text("cast") ?: text("actors"), text("director"), text("country"),
+            m["rating"]?.toFloatOrNull() ?: m["rating_5based"]?.toFloatOrNull()?.times(2f),
+            (m["tmdb_id"] ?: m["tmdb"])?.trim()?.takeIf { it.isNotEmpty() && it != "0" })
     }
 
     private fun readEpisodes(r: JsonReader, season: Int?, out: MutableList<Episode>) {
@@ -198,4 +214,4 @@ object XtreamParser {
 }
 
 /** See [XtreamParser.parseVodMeta]. */
-data class VodMeta(val plot: String?, val year: String?, val minutes: Int?, val genre: String?, val cast: String? = null, val director: String? = null, val country: String? = null)
+data class VodMeta(val plot: String?, val year: String?, val minutes: Int?, val genre: String?, val cast: String? = null, val director: String? = null, val country: String? = null, val rating: Float? = null, val tmdb: String? = null)
